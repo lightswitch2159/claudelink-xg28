@@ -36,28 +36,18 @@ Mk2 hardware is built, and firmware updates install over the air. Firmware
 
 ## Hardware
 
-**SL-OL Mk2**, 4-layer 1.6 mm PCB (JLC04161H-7628 stackup, ENIG).
+SL-OL Mk2: a custom 4-layer board built around the EFR32ZG28B312, with
+an on-board chip antenna, a LiPo battery with USB-C charging, a fuel gauge,
+an RGB status LED and a piezo buzzer.
 
-| Function | Part / pin | Notes |
-|---|---|---|
-| MCU + radio | EFR32ZG28B312F1024IM48 | Cortex-M33, 1 MB flash. BLE and sub-GHz on one chip (Dynamic Multiprotocol) |
-| HF crystal | ECS-390-CDX-1932, 39 MHz | Tuned per board via CTUNE (see [provisioning](#flashing-and-provisioning-a-new-board)) |
-| LF clock | internal LFRCO | No 32 kHz crystal fitted |
-| Sub-GHz antenna | 0900AD47A2450001E chip antenna | 865–928 MHz, covers both bands. J3 antenna jumper: bridge pads 1–2 |
-| Fuel gauge | MAX17048 (I²C on PA06/PA07) | ALRT# routed to PA10, not used by firmware yet |
-| Charger | MCP73831 | R16 = 2.2 kΩ, about 455 mA |
-| Battery | 1100 mAh LiPo (103035) | |
-| Status LED | RGB, common anode on VDD | Cathodes PC06 red (1 kΩ), PC05 green, PC04 blue; active low |
-| Buzzer | CPT-9019A piezo, PC00/PC01 | Driven push-pull by TIMER1 CC0/CC1 |
-| DFU button | PA08 | Bootloader GPIO activation not built yet (see [open items](#open-items)) |
-| Power | slide switch SW1, USB-C | |
-| Debug | SWD header: VDD RST GND / IO CLK SWO | |
+- **Antenna select (J3):** bridge pads 1–2 for the on-board chip antenna.
+- **Tuning pads:** C20, C26 and C27 are RF matching pads, left unpopulated.
+  The same matching covers both 868 and 916 MHz.
+- **Crystal tuning:** the 39 MHz crystal is trimmed per board in firmware
+  (CTUNE, see [provisioning](#flashing-and-provisioning-a-new-board)).
+- **Debug:** SWD header, top row VDD RST GND, bottom row IO CLK SWO.
 
-Mk2 build notes: bridge J3 1–2. Do not fit C20, C26, C27 or the CN3 header
-pins.
-
-Mk1 (one unit) runs the same firmware. Its LED and buzzer pins are
-unconnected, so those features do nothing on Mk1.
+Mk1 (one unit) runs the same firmware; it has no LED or buzzer.
 
 ## Firmware overview
 
