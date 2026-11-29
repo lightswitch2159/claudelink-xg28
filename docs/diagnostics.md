@@ -33,6 +33,7 @@ AndroidAPS uses, and nothing here needs it.
 | `mark <text>` | Writes `MARK: <text>` into the log. Use it when something goes wrong, then pull the log |
 | `clear` | Resets the rolling pump and BLE statistics. Lifetime counters are not affected |
 | `verbose on` / `verbose off` | Adds radio summaries and packet dumps with the serial masked. Fills the 16 KB log in minutes; resets to off at reboot |
+| `find`, `find 60`, `find stop` | Find-my-device sound with the LED cycling colours: 20 s by default, up to 120 s, or stop now |
 | `help` | Command list |
 
 A new command stops a stream that's still running.

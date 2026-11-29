@@ -6,7 +6,7 @@ pump (sub-GHz OOK radio).
 
 **Status: working.** The bridge loops daily with AndroidAPS on a real pump.
 Mk2 hardware is built, and firmware updates install over the air. Firmware
-`0.9.0-b3` is the current beta-test build.
+`0.9.0-b4` is the current beta-test build.
 
 - **Pumps:** Medtronic, North America 916 MHz and worldwide 868 MHz, chosen
   at runtime by AndroidAPS. 868 MHz is verified with a HackRF only; no
@@ -16,9 +16,11 @@ Mk2 hardware is built, and firmware updates install over the air. Firmware
 - **Battery:** 1100 mAh LiPo, USB-C charging, fuel gauge reported to
   AndroidAPS.
 - **Updates:** OTA from Simplicity Connect, no cable needed.
+- **Companion app** (`app/`): status, diagnostics and the log with real
+  clock times, save and share, rename the board, and a find-my-device sound.
 - **Field diagnostics:** a status summary, a persistent log, crash capture and
-  lifetime counters, all readable from a phone (nRF Toolbox, Simplicity
-  Connect).
+  lifetime counters, all readable from a phone (companion app, nRF Toolbox,
+  Simplicity Connect).
 
 ---
 
@@ -29,6 +31,7 @@ Mk2 hardware is built, and firmware updates install over the air. Firmware
 - [Building](#building)
 - [Flashing and provisioning a new board](#flashing-and-provisioning-a-new-board)
 - [OTA updates](#ota-updates)
+- [Companion app](#companion-app)
 - [Diagnostics](#diagnostics) (full reference in [docs/diagnostics.md](docs/diagnostics.md))
 - [Security notes](#security-notes)
 - [Open items](#open-items)
@@ -141,6 +144,25 @@ commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision code: 2 
 2. The board reboots into the AppLoader, takes the image and restarts.
 3. CTUNE, board revision and the lifetime counters are kept across the update.
 
+## Companion app
+
+`app/` is a small Android app (Android 12+) for testers:
+
+- **Device…** finds the board, including while AndroidAPS is connected, and
+  remembers it.
+- **Status / Diag / Log** read the board over the Nordic UART service. The log
+  is shown with phone clock times: each line's uptime stamp is converted
+  using the header's anchor.
+- **Save / Share** export what's on screen as text.
+- **Rename** writes the RileyLink Custom Name (up to 29 characters, kept
+  across reboots and OTA; empty restores the default). The board disconnects
+  once and AndroidAPS reconnects by itself, since pairing is by address.
+- **Find board** plays the find-my-device sound for 20 s (tap again to stop).
+
+It never requests a faster connection interval, so it doesn't disturb
+AndroidAPS's shared link. Build with `app/build.sh` (Android SDK command-line
+tools, no Gradle); output `app/build/slol-companion.apk`.
+
 ## Diagnostics
 
 Use **nRF Toolbox → UART** (Nordic UART). It works alongside AndroidAPS on
@@ -155,6 +177,7 @@ the same phone. Type:
 | `mark <text>` | Stamps a note into the log |
 | `clear` | Resets the rolling statistics |
 | `verbose on/off` | Full radio detail and packet dumps (fills the log in minutes) |
+| `find [secs\|stop]` | Find-my-device sound (20 s default, 120 s max) |
 
 Highlights:
 - **Log timestamps** are `[h:mm:ss]` since boot. The `log` header prints the

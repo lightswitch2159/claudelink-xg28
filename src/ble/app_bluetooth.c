@@ -73,6 +73,7 @@
 #include "rtos_err.h"
 #include "sl_apploader_util.h"
 #include "sl_sleeptimer.h"
+#include "nvm3_default.h"
 
 /* The advertising set handle allocated from the Bluetooth stack. */
 static uint8_t advertising_set_handle = 0xff;
@@ -164,6 +165,46 @@ static bool s_have_last_send_tick;
  * (21 B), Complete Local Name in the scan response -- a 128-bit UUID and a
  * name don't both fit in the legacy 31-byte advertising packet.
  */
+#define DEVICE_NAME_DEFAULT	"ClaudeLinkSI"
+/* NVM3 key of the user-set device name (see device_name_set()). */
+#define NVM3_KEY_DEVICE_NAME	0x0A101U
+
+/* Sets Device Name (the advertised name). @p len 0 restores the default.
+ * With @p persist, the name is also saved to (or, for the default,
+ * removed from) flash.
+ */
+static void device_name_set(const uint8_t *name, size_t len, bool persist)
+{
+	if (len == 0) {
+		name = (const uint8_t *)DEVICE_NAME_DEFAULT;
+		len = sizeof(DEVICE_NAME_DEFAULT) - 1U;
+		if (persist) {
+			(void)nvm3_deleteObject(nvm3_defaultHandle, NVM3_KEY_DEVICE_NAME);
+		}
+	} else if (persist) {
+		(void)nvm3_writeData(nvm3_defaultHandle, NVM3_KEY_DEVICE_NAME, name, len);
+	}
+	(void)sl_bt_gatt_server_write_attribute_value(gattdb_device_name, 0, len, name);
+	dbg_printf("ble: device name \"%.*s\"%s\r\n", (int)len, (const char *)name,
+		   persist ? " (saved)" : "");
+}
+
+/* At boot: the saved name, if any. */
+static void device_name_restore(void)
+{
+	uint8_t name[gattdb_device_name_len];
+	uint32_t type = 0;
+	size_t len = 0;
+
+	if (nvm3_getObjectInfo(nvm3_defaultHandle, NVM3_KEY_DEVICE_NAME, &type, &len)
+	    == ECODE_NVM3_OK
+	    && len > 0 && len <= sizeof(name)
+	    && nvm3_readData(nvm3_defaultHandle, NVM3_KEY_DEVICE_NAME, name, len)
+	    == ECODE_NVM3_OK) {
+		device_name_set(name, len, false);
+	}
+}
+
 static void start_advertising(void)
 {
 	static const uint8_t adv_data[] = {
@@ -237,6 +278,7 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 
 		(void)sl_bt_gatt_server_write_attribute_value(gattdb_hardware_revision_string, 0,
 							      strlen(rev), (const uint8_t *)rev);
+		device_name_restore();
 
 		sc = sl_bt_advertiser_create_set(&advertising_set_handle);
 		app_assert_status(sc);
@@ -562,48 +604,39 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 			aps_put_cmd(cmd_data, cmd_len, rssi);
 		} else if (v->attribute == gattdb_ips_custom_name) {
 			/*
-			 * Legacy behaviour (RFM69 reference repo's ips.h:
-			 * IPS_EVT_CUS_NAME_RX -> "persist + disconnect") --
-			 * reproduced here as far as this project's current
-			 * infrastructure allows: no flash-backed settings
-			 * storage exists yet, so this changes the advertised
-			 * name for the remainder of this power cycle only,
-			 * not across a reboot. "Persist" in the fullest sense
-			 * needs NVM3 (or similar) wired up first; not done.
+			 * Rename (legacy RileyLink/OrangeLink behaviour: store the
+			 * name, then disconnect so the client sees it re-advertise).
+			 * The name goes into Device Name (0x2A00), which the scan
+			 * response is built from, and into flash so it survives
+			 * reboots and OTA. Device Name is variable length, up to
+			 * gattdb_device_name_len (29: the most a legacy scan
+			 * response can carry). An empty name restores the default.
 			 *
-			 * The Bluetooth stack's own "full local name" in
-			 * advertising data (see sl_bt_legacy_advertiser_
-			 * generate_data()'s doc comment) is sourced from the
-			 * standard Device Name characteristic (0x2A00), not
-			 * from Custom Name directly -- there is no separate
-			 * "set advertised name" command in this SDK, this is
-			 * the sanctioned mechanism. Device Name is declared
-			 * FIXED length (gattdb_device_name_len, currently 12
-			 * -- see config/btconf/gatt_configuration.btconf),
-			 * narrower than Custom Name's own 30-byte capacity,
-			 * so a longer name is truncated here rather than
-			 * risking a rejected write against a fixed-length
-			 * attribute of the wrong size.
-			 *
-			 * Deliberately does NOT call start_advertising() here:
-			 * this connection is about to close, and the
-			 * connection_closed_id case above already regenerates
-			 * advertising data (re-reading the just-updated Device
-			 * Name) and restarts advertising when that happens.
-			 * Calling it here too would try to start an
-			 * already-active advertising set a second time.
+			 * A name longer than one ATT packet arrives as a long write:
+			 * wait for the execute, then read the reassembled value
+			 * back from the attribute itself rather than using this
+			 * event's chunk.
 			 */
-			uint16_t name_len = v->value.len;
-			sl_status_t name_sc;
+			uint8_t name[gattdb_ips_custom_name_len];
+			size_t name_len = 0;
 
+			if (v->att_opcode == sl_bt_gatt_prepare_write_request) {
+				break;
+			}
+			if (sl_bt_gatt_server_read_attribute_value(gattdb_ips_custom_name, 0,
+								   sizeof(name), &name_len,
+								   name) != SL_STATUS_OK) {
+				break;
+			}
 			if (name_len > gattdb_device_name_len) {
 				name_len = gattdb_device_name_len;
 			}
-
-			name_sc = sl_bt_gatt_server_write_attribute_value(
-				gattdb_device_name, 0, name_len, v->value.data);
-			if (name_sc == SL_STATUS_OK &&
-			    v->connection != SL_BT_INVALID_CONNECTION_HANDLE) {
+			/* Drop trailing NULs and spaces some apps append. */
+			while (name_len > 0 && (name[name_len - 1] == 0 || name[name_len - 1] == ' ')) {
+				name_len--;
+			}
+			device_name_set(name, name_len, true);
+			if (v->connection != SL_BT_INVALID_CONNECTION_HANDLE) {
 				(void)sl_bt_connection_close(v->connection);
 			}
 		}

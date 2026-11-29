@@ -21,6 +21,8 @@
  * green while AndroidAPS is connected over BLE, blue otherwise.
  * Low battery: three high-low two-tone pairs when the charge first drops to
  * the alert threshold, then again once an hour while it stays there.
+ * Find my device (indicator_find(), NUS "find"): high-low pairs at full
+ * drive with the LED cycling colours, 20 s by default.
  */
 #include "indicator.h"
 
@@ -49,6 +51,8 @@
 #define INDICATOR_BUZZER_DUTY_PCT	50U
 #define INDICATOR_ALERT_SOC_PCT		10U
 #define INDICATOR_ALERT_REPEAT_MS	(60U * 60U * 1000U)
+/* Find-my-device: maximum length of one request (default in indicator.h). */
+#define INDICATOR_FIND_MAX_S		120U
 
 #define INDICATOR_TASK_STACK_SIZE_ELEMS	256
 /* Below the fuel gauge (54): indication must never delay anything real. */
@@ -178,10 +182,58 @@ void indicator_two_tone(bool rising, uint32_t ms)
 	indicator_tone(rising ? INDICATOR_TONE_HIGH_HZ : INDICATOR_TONE_LOW_HZ, ms);
 }
 
+/* Find-my-device: end time (uptime s) of the current find request, or 0. */
+static volatile uint32_t s_find_until_s;
+
+void indicator_find(uint32_t seconds)
+{
+	RTOS_ERR err;
+
+	if (seconds > INDICATOR_FIND_MAX_S) {
+		seconds = INDICATOR_FIND_MAX_S;
+	}
+	s_find_until_s = seconds ? diag_uptime_s() + seconds : 0U;
+	/* Wake the task now instead of at its next heartbeat. */
+	err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+	(void)OSTaskSemPost(&s_ind_task_tcb, OS_OPT_POST_NONE, &err);
+}
+
+static bool find_active(void)
+{
+	uint32_t until = s_find_until_s;
+
+	return until != 0U && diag_uptime_s() < until;
+}
+
+/* Loud, unmistakable pattern: high-low pairs at full drive while the LED
+ * cycles red, green, blue. Re-checks for a stop between every step.
+ */
+static void run_find(void)
+{
+	static const enum indicator_color colors[] = {
+		INDICATOR_RED, INDICATOR_GREEN, INDICATOR_BLUE,
+	};
+	unsigned step = 0;
+
+	dbg_printf("indicator: find-my-device sound\r\n");
+	while (find_active()) {
+		const sl_gpio_t *pin = led_pin(colors[step % 3U]);
+
+		(void)sl_gpio_clear_pin(pin);
+		indicator_tone(INDICATOR_TONE_HIGH_HZ, 150);
+		indicator_tone(INDICATOR_TONE_LOW_HZ, 150);
+		(void)sl_gpio_set_pin(pin);
+		delay_ms(120);
+		diag_heartbeat(DIAG_HB_INDICATOR);
+		step++;
+	}
+	s_find_until_s = 0;
+}
+
 static void indicator_task_fn(void *arg)
 {
 	bool alerted = false;
-	uint32_t since_alert_ms = 0;
+	uint32_t last_alert_s = 0;
 
 	(void)arg;
 
@@ -192,9 +244,14 @@ static void indicator_task_fn(void *arg)
 	boot_chime();
 
 	for (;;) {
+		RTOS_ERR err;
 		uint8_t soc = fuel_gauge_last_soc();
 		bool soc_known = (soc <= 100U);
 		enum indicator_color color;
+
+		if (find_active()) {
+			run_find();
+		}
 
 		if (soc_known && soc <= INDICATOR_LED_LOW_SOC_PCT) {
 			color = INDICATOR_RED;
@@ -206,14 +263,16 @@ static void indicator_task_fn(void *arg)
 		indicator_flash(color, INDICATOR_HEARTBEAT_FLASH_MS);
 
 		if (soc_known && soc <= INDICATOR_ALERT_SOC_PCT) {
-			if (!alerted || since_alert_ms >= INDICATOR_ALERT_REPEAT_MS) {
+			uint32_t now = diag_uptime_s();
+
+			if (!alerted || now - last_alert_s >= INDICATOR_ALERT_REPEAT_MS / 1000U) {
 				dbg_printf("indicator: low battery alert (%u%%)\r\n", soc);
 				for (int i = 0; i < 3; i++) {
 					indicator_two_tone(false, 200);
 					delay_ms(150);
 				}
 				alerted = true;
-				since_alert_ms = 0;
+				last_alert_s = now;
 			}
 		} else if (soc_known) {
 			/* Charged back above the threshold: re-arm the alert. */
@@ -221,8 +280,11 @@ static void indicator_task_fn(void *arg)
 		}
 
 		diag_heartbeat(DIAG_HB_INDICATOR);
-		delay_ms(INDICATOR_HEARTBEAT_PERIOD_MS);
-		since_alert_ms += INDICATOR_HEARTBEAT_PERIOD_MS;
+		/* Sleep until the next heartbeat, or until a find request. */
+		err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+		(void)OSTaskSemPend((OS_TICK)(((uint64_t)INDICATOR_HEARTBEAT_PERIOD_MS
+					       * OSCfg_TickRate_Hz) / 1000U),
+				    OS_OPT_PEND_BLOCKING, NULL, &err);
 	}
 }
 

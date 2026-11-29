@@ -12,6 +12,7 @@
  *   mark <text>   stamps "MARK: <text>" into the log
  *   clear         resets the rolling pump/BLE statistics
  *   verbose on|off  full radio detail in the log (fills it much faster)
+ *   find [secs|stop]  find-my-device sound, 20 s by default
  *   help          this list
  *
  * Text goes back as TX notifications, each as large as the link's MTU
@@ -37,6 +38,7 @@
 #include "debug/dbg_log_ble.h"
 #include "debug/diag.h"
 #include "debug/pump_stats.h"
+#include "drivers/indicator/indicator.h"
 
 #define NUS_TASK_STACK_SIZE_ELEMS	320
 /* Lowest of the app tasks: a stream must never delay pump traffic. */
@@ -58,6 +60,7 @@ enum nus_cmd {
 	NUS_CMD_CLEAR,
 	NUS_CMD_VERBOSE_ON,
 	NUS_CMD_VERBOSE_OFF,
+	NUS_CMD_FIND,
 	NUS_CMD_UNKNOWN,
 };
 
@@ -74,6 +77,7 @@ static uint8_t s_chunk[NUS_CHUNK_MAX];
 static char s_text[NUS_TEXT_MAX];
 /* Argument of the pending command (mark text), set with s_pending_cmd. */
 static char s_pending_arg[NUS_ARG_MAX];
+static volatile uint32_t s_pending_find_s;
 
 static void delay_ms(uint32_t ms)
 {
@@ -236,9 +240,18 @@ static void run_cmd(enum nus_cmd cmd, uint8_t conn)
 		dbg_log_set_verbose(false);
 		(void)send_str(conn, "verbose logging off\r\n");
 		break;
+	case NUS_CMD_FIND:
+		indicator_find(s_pending_find_s);
+		if (s_pending_find_s) {
+			dbg_printf("find-my-device requested (%lu s)\r\n", (unsigned long)s_pending_find_s);
+			(void)send_str(conn, "playing find sound\r\n");
+		} else {
+			(void)send_str(conn, "find sound stopped\r\n");
+		}
+		break;
 	case NUS_CMD_HELP:
 		(void)send_str(conn, "commands: log, tail, status, diag, mark <text>, clear, "
-			       "verbose on|off, help\r\n");
+			       "verbose on|off, find [secs|stop], help\r\n");
 		break;
 	case NUS_CMD_UNKNOWN:
 		(void)send_str(conn, "unknown command; type help\r\n");
@@ -331,6 +344,8 @@ void dbg_log_nus_on_rx(uint8_t connection, const uint8_t *data, uint8_t len)
 	} else if (word_is(&s[start], wend - start, "verbose")) {
 		cmd = word_is(&s[arg], arg_len, "on") ? NUS_CMD_VERBOSE_ON
 		      : word_is(&s[arg], arg_len, "off") ? NUS_CMD_VERBOSE_OFF : NUS_CMD_UNKNOWN;
+	} else if (word_is(&s[start], wend - start, "find")) {
+		cmd = NUS_CMD_FIND;
 	} else if (word_is(&s[start], end - start, "diag")) {
 		cmd = NUS_CMD_DIAG;
 	} else if (word_is(&s[start], end - start, "clear")) {
@@ -347,6 +362,23 @@ void dbg_log_nus_on_rx(uint8_t connection, const uint8_t *data, uint8_t len)
 		cmd = NUS_CMD_UNKNOWN;
 	}
 
+	if (cmd == NUS_CMD_FIND) {
+		/* "find" = default, "find stop" = 0, "find N" = N seconds. */
+		uint32_t secs = INDICATOR_FIND_DEFAULT_S;
+
+		if (word_is(&s[arg], arg_len, "stop") || word_is(&s[arg], arg_len, "off")) {
+			secs = 0;
+		} else if (arg_len > 0U) {
+			secs = 0;
+			for (size_t i = 0; i < arg_len && s[arg + i] >= '0' && s[arg + i] <= '9'; i++) {
+				secs = secs * 10U + (uint32_t)(s[arg + i] - '0');
+				if (secs > 999U) {
+					break;
+				}
+			}
+		}
+		s_pending_find_s = secs;
+	}
 	if (cmd == NUS_CMD_MARK) {
 		/* Keep printable ASCII only: this lands in the log verbatim. */
 		size_t n = 0;

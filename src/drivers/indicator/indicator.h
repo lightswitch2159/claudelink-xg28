@@ -34,4 +34,12 @@ void indicator_tone(uint32_t hz, uint32_t ms);
  */
 void indicator_two_tone(bool rising, uint32_t ms);
 
+/* Find my device: sounds a loud pattern (LED cycling) for @p seconds,
+ * capped at 120; 0 stops a pattern in progress. Returns at once; the
+ * indicator task plays it.
+ */
+void indicator_find(uint32_t seconds);
+
+#define INDICATOR_FIND_DEFAULT_S	20U
+
 #endif
