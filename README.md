@@ -60,7 +60,7 @@ radio (Dynamic Multiprotocol). Most of the source is in `src/`.
 | Radio | `src/drivers/rail/` | OOK TX bursts, RX with a ±25 kHz frequency sweep, AFC/RSSI capture, 866–870 and 914–918 MHz |
 | BLE | `src/ble/` | RileyLink Insulin Pump Service, Battery Service, Silicon Labs OTA, Debug Log, Nordic UART |
 | Board | `src/drivers/board/` | Board revision table: name and default CTUNE per revision |
-| Battery | `src/drivers/fuel_gauge/` | MAX17048 read every 60 s into the Battery Service |
+| Battery | `src/drivers/fuel_gauge/` | MAX17048, interrupt-driven on ALRT# (PA10): 1 % change, low charge, low voltage; 15 min backstop read. Feeds the Battery Service |
 | LED / buzzer | `src/drivers/indicator/` | Boot self-test and chime, 30 s heartbeat flash, low-battery alert |
 | Diagnostics | `src/debug/` | RAM log, BLE/NUS readout, pump link stats, crash capture, watchdog, lifetime counters |
 
@@ -192,7 +192,6 @@ service, without the terminal commands. Full field-by-field reference:
 - Signed OTA images and secure boot.
 - Mk2 bootloader with DFU-button (PA08) activation.
 - No 868 MHz pump tested yet (verified with a HackRF only).
-- MAX17048 ALRT# (PA10) not used yet.
 
 ## Repository layout
 

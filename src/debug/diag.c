@@ -114,7 +114,10 @@ static uint32_t s_stack_count;
 
 static volatile uint32_t s_hb_s[DIAG_HB_COUNT];
 static const char *const s_hb_name[DIAG_HB_COUNT] = { "fuel gauge", "indicator" };
-static const uint32_t s_hb_limit_s[DIAG_HB_COUNT] = { 200U, 100U };
+/* Fuel gauge: interrupt-driven with a 15 min backstop read, so allow 20 min.
+ * Indicator: 30 s heartbeat flash.
+ */
+static const uint32_t s_hb_limit_s[DIAG_HB_COUNT] = { 1200U, 100U };
 static volatile uint32_t s_aps_busy_since_s;
 static volatile bool s_aps_busy;
 static volatile bool s_stalled;

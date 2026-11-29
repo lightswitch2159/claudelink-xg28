@@ -23,8 +23,10 @@ uint8_t fuel_gauge_last_soc(void);
  */
 uint16_t fuel_gauge_last_mv(void);
 
-/* Configures the I2C pins and starts the task that refreshes
- * gattdb_battery_level once a minute. Call once from app_init().
+/* Configures the I2C pins and the ALRT# interrupt (PA10), and starts the
+ * task that refreshes gattdb_battery_level whenever the gauge alerts (1 %
+ * change, low charge, low voltage), with a 15 min backstop read. Call
+ * once from app_init().
  */
 void fuel_gauge_init(void);
 

@@ -133,6 +133,8 @@ stack unused (B): aps 1100/2048 fuel gauge … indicator … nus … diag …
 - `diag:` lines at boot report the unit, the lifetime boot count, and a
   `LAST BOOT ENDED IN …` line if the previous boot crashed.
 - The fuel gauge is logged when the percentage changes, or every 15 minutes.
+  Gauge alerts appear as `fuel gauge: ALERT …` (charge at 10 %, cell below
+  3.40 V), and a gauge restart as `gauge reset, reconfiguring`.
 - Nothing in the default log identifies the pump. Verbose dumps show
   `a7 ** ** NN …`, keeping only the serial's last two digits.
 
@@ -142,7 +144,7 @@ WDOG0 runs on the 1 kHz ULFRCO, including in EM2, with a timeout of about
 16 s and an early warning at about 12 s. The `diag` supervisor task feeds it
 every 4 s, but only if all of these hold:
 
-- The fuel gauge task reported in within the last 200 s.
+- The fuel gauge task reported in within the last 20 minutes (it wakes on gauge alerts, with a 15-minute backstop read).
 - The indicator task reported in within the last 100 s.
 - The APS task hasn't been inside one host command for more than 300 s.
   Indefinite listens (timeout 0) are exempt.
