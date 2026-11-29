@@ -170,8 +170,20 @@ static void log_exchange(int op, bool ok, uint32_t timeout_ms, bool wake)
 		(void)snprintf(opbuf, sizeof(opbuf), "--");
 	}
 	if (ok) {
-		dbg_printf("pump %s%s: ok %d dBm\r\n", opbuf, wake ? " wake" : "",
-			   sl_subg_get_last_rssi());
+		uint32_t ms = 0;
+		unsigned rearm = 0;
+
+		sl_subg_get_last_rx_timing(&ms, &rearm);
+		/* Timing detail where it can explain misses: every wake-up, and
+		 * any reply not caught in the first listen slot.
+		 */
+		if (wake || rearm > 1U) {
+			dbg_printf("pump %s%s: ok %d dBm, %lu ms, slot %u @ %+ld kHz\r\n", opbuf,
+				   wake ? " wake" : "", sl_subg_get_last_rssi(), (unsigned long)ms,
+				   rearm, (long)(sl_subg_get_last_rx_sweep_hz() / 1000));
+		} else {
+			dbg_printf("pump %s: ok %d dBm\r\n", opbuf, sl_subg_get_last_rssi());
+		}
 	} else {
 		dbg_printf("pump %s%s: NO REPLY (%lu ms)\r\n", opbuf, wake ? " wake" : "",
 			   (unsigned long)timeout_ms);
@@ -453,7 +465,9 @@ static void cmd_update_reg(const uint8_t *p, uint16_t len)
 		}
 		break;
 	default:
-		APS_LOG_DBG("CMD_UPDATE_REG addr 0x%02x ignored", addr);
+		if (dbg_log_verbose()) {
+			APS_LOG_DBG("CMD_UPDATE_REG addr 0x%02x ignored", addr);
+		}
 		break;
 	}
 

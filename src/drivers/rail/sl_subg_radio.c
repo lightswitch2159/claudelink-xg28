@@ -296,6 +296,11 @@ static volatile int16_t s_rx_pkt_rssi_dbm = INT16_MIN;
 static volatile int16_t s_rx_pkt_afc = SL_RAIL_FREQUENCY_OFFSET_INVALID;
 /* Sweep offset and AFC of the most recent successful reception. */
 static int32_t s_last_ok_sweep_hz;
+/* Timing of the most recent successful reception: ms from the start of the
+ * listen call, and which re-arm (1 = the boosted first slot) caught it.
+ */
+static uint32_t s_last_ok_ms;
+static unsigned s_last_ok_rearm;
 static int16_t s_last_ok_afc = SL_RAIL_FREQUENCY_OFFSET_INVALID;
 /* RAIL-time (us) of the first/last byte drained this re-arm -- diagnostic. */
 static volatile sl_rail_time_t s_rx_first_byte_us;
@@ -1046,6 +1051,7 @@ enum sl_subg_rx_status sl_subg_get_pkt(uint8_t *buf, uint8_t *len, uint32_t time
 	const bool has_deadline = (timeout_ms != 0);
 	OS_TICK deadline_tick = 0;
 	unsigned rearm_count = 0;
+	OS_TICK call_start_tick;
 	/* Offset of the most recent re-arm attempt (0 until the first re-arm
 	 * actually happens) -- logged alongside RSSI in the RX call summary
 	 * below to check whether RSSI swings at a fixed physical position
@@ -1136,9 +1142,10 @@ enum sl_subg_rx_status sl_subg_get_pkt(uint8_t *buf, uint8_t *len, uint32_t time
 	uint8_t partial_head_len = 0;
 	int16_t last_rssi_q = INT16_MIN;
 
+	err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+	call_start_tick = OSTimeGet(&err);
 	if (has_deadline) {
-		err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
-		deadline_tick = OSTimeGet(&err) + ms_to_ticks(timeout_ms);
+		deadline_tick = call_start_tick + ms_to_ticks(timeout_ms);
 	}
 
 	/*
@@ -1570,6 +1577,15 @@ enum sl_subg_rx_status sl_subg_get_pkt(uint8_t *buf, uint8_t *len, uint32_t time
 	s_rx_pkt_count++;
 	s_last_ok_sweep_hz = last_tried_offset_hz;
 	s_last_ok_afc = s_rx_pkt_afc;
+	s_last_ok_rearm = rearm_count;
+	{
+		OS_TICK now;
+
+		err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+		now = OSTimeGet(&err);
+		s_last_ok_ms = (uint32_t)(((uint64_t)(now - call_start_tick) * 1000U)
+					  / OSCfg_TickRate_Hz);
+	}
 	/* Routine success: the APS layer logs one compact line instead. */
 	if (dbg_log_verbose()) {
 		dbg_printf("radio: RX call summary: %u re-arms (%u sweep-fail, %u data/error, "
@@ -1702,6 +1718,12 @@ int32_t sl_subg_get_last_rx_sweep_hz(void)
 int16_t sl_subg_get_last_rx_afc(void)
 {
 	return s_last_ok_afc;
+}
+
+void sl_subg_get_last_rx_timing(uint32_t *ms, unsigned *rearm)
+{
+	*ms = s_last_ok_ms;
+	*rearm = s_last_ok_rearm;
 }
 
 void sl_subg_reset_radio_cfg(void)

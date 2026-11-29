@@ -225,6 +225,13 @@ int32_t sl_subg_get_last_rx_sweep_hz(void);
  */
 int16_t sl_subg_get_last_rx_afc(void);
 
+/**
+ * @brief Timing of the most recent successful reception: @p ms from the
+ * start of that listen call to the reply, and which re-arm caught it
+ * (1 = the boosted first slot right after TX).
+ */
+void sl_subg_get_last_rx_timing(uint32_t *ms, unsigned *rearm);
+
 /** @brief Reset the runtime channel map to SL_SUBG_FREQ_HZ. Mirrors
  * rf69_config_916() as used by aps.c's CMD_RESET_RADIO_CFG.
  */
