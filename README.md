@@ -154,6 +154,7 @@ commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision code: 2 
   is shown with phone clock times: each line's uptime stamp is converted
   using the header's anchor.
 - **Save / Share** export what's on screen as text.
+- **Disconnect** closes the app's own connection; AndroidAPS keeps its link.
 - **Rename** writes the RileyLink Custom Name (up to 29 characters, kept
   across reboots and OTA; empty restores the default). The board disconnects
   once and AndroidAPS reconnects by itself, since pairing is by address.

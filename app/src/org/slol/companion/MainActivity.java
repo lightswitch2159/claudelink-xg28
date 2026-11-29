@@ -195,7 +195,8 @@ public class MainActivity extends Activity {
 		findButton = button("Play sound", v -> toggleFind());
 		root.addView(row(button("Log", v -> send("log")), findButton,
 				 button("Rename", v -> rename())));
-		root.addView(row(button("Save", v -> save()), button("Share", v -> share())));
+		root.addView(row(button("Save", v -> save()), button("Share", v -> share()),
+				 button("Disconnect", v -> disconnect())));
 
 		output = new TextView(this);
 		output.setTypeface(Typeface.MONOSPACE);
@@ -328,6 +329,19 @@ public class MainActivity extends Activity {
 		String n = d.getName();
 		showDevice("Connecting to " + (n != null ? n : d.getAddress()) + "…");
 		gatt = d.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
+	}
+
+	/* Closes only this app's GATT client. On a link shared with
+	 * AndroidAPS, Android keeps the link up for AndroidAPS.
+	 */
+	private void disconnect() {
+		if (gatt == null) {
+			showDevice("Not connected");
+			return;
+		}
+		closeGatt();
+		pendingCommand = null;
+		showDevice("Disconnected (AndroidAPS stays connected)");
 	}
 
 	@SuppressWarnings("MissingPermission")
