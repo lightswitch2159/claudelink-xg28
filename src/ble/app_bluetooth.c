@@ -72,6 +72,7 @@
 #include "os.h"
 #include "rtos_err.h"
 #include "sl_apploader_util.h"
+#include "sl_sleeptimer.h"
 
 /* The advertising set handle allocated from the Bluetooth stack. */
 static uint8_t advertising_set_handle = 0xff;
@@ -83,6 +84,22 @@ static uint8_t advertising_set_handle = 0xff;
  * sends the .gbl.
  */
 static bool ota_reboot_pending;
+
+/* The OTA link close is deferred briefly (see the OTA Control handler), via
+ * a sleeptimer whose callback raises this BLE external signal: BLE API
+ * calls are not allowed from the timer's interrupt context.
+ */
+#define OTA_CLOSE_DELAY_MS	200U
+#define EXT_SIGNAL_OTA_CLOSE	0x1U
+static sl_sleeptimer_timer_handle_t s_ota_close_timer;
+static uint8_t s_ota_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+
+static void ota_close_timer_cb(sl_sleeptimer_timer_handle_t *handle, void *data)
+{
+	(void)handle;
+	(void)data;
+	(void)sl_bt_external_signal(EXT_SIGNAL_OTA_CLOSE);
+}
 
 /*
  * The one connection this bridge talks to. RileyLink emulation is inherently
@@ -96,6 +113,17 @@ static bool ota_reboot_pending;
  * advertising_set_handle.
  */
 static uint8_t active_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+
+/* Link timing this board asks for: 15-30 ms interval (units of 1.25 ms),
+ * peripheral latency 4, 6 s supervision timeout (units of 10 ms).
+ */
+#define BLE_CONN_INTERVAL_MIN	12U
+#define BLE_CONN_INTERVAL_MAX	24U
+#define BLE_CONN_LATENCY	4U
+#define BLE_CONN_TIMEOUT	600U
+/* Minimum spacing between our own timing requests. */
+#define BLE_PARAMS_REASSERT_S	30U
+static uint32_t s_params_requested_s;
 
 bool app_bluetooth_is_connected(void)
 {
@@ -304,7 +332,9 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 		 * next listened event; the rest of the exchange runs every event.
 		 */
 		(void)sl_bt_connection_set_parameters(active_connection,
-						       12, 24, 4, 600, 0, 0xffff);
+						       BLE_CONN_INTERVAL_MIN, BLE_CONN_INTERVAL_MAX,
+						       BLE_CONN_LATENCY, BLE_CONN_TIMEOUT, 0, 0xffff);
+		s_params_requested_s = diag_uptime_s();
 		break;
 
 	/* Logs what sl_bt_connection_set_parameters() above actually got --
@@ -312,15 +342,32 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 	 * this is the only way to know the real negotiated interval instead
 	 * of assuming the request above was honored.
 	 */
-	case sl_bt_evt_connection_parameters_id:
+	case sl_bt_evt_connection_parameters_id: {
+		const sl_bt_evt_connection_parameters_t *cp = &evt->data.evt_connection_parameters;
+
 		dbg_printf("ble: connection params: interval %u (%lu ms), latency %u, "
 			   "timeout %u (%lu ms)\r\n",
-			   evt->data.evt_connection_parameters.interval,
-			   (unsigned long)evt->data.evt_connection_parameters.interval * 5U / 4U,
-			   evt->data.evt_connection_parameters.latency,
-			   evt->data.evt_connection_parameters.timeout,
-			   (unsigned long)evt->data.evt_connection_parameters.timeout * 10U);
+			   cp->interval, (unsigned long)cp->interval * 5U / 4U, cp->latency,
+			   cp->timeout, (unsigned long)cp->timeout * 10U);
+		/* Any app on the phone sharing this link (nRF Toolbox asks for
+		 * "high priority", 15 ms with no latency) can retune it. That
+		 * costs battery and gives BLE the radio ~4x more often, which
+		 * competes with pump replies. Ask for our own timing back --
+		 * at most once per BLE_PARAMS_REASSERT_S, so a phone or app that
+		 * insists simply wins instead of starting a tug-of-war.
+		 */
+		if (cp->connection == active_connection
+		    && (cp->interval < BLE_CONN_INTERVAL_MIN || cp->interval > BLE_CONN_INTERVAL_MAX
+			|| cp->latency < BLE_CONN_LATENCY)
+		    && diag_uptime_s() - s_params_requested_s >= BLE_PARAMS_REASSERT_S) {
+			dbg_printf("ble: phone changed link timing, asking for ours again\r\n");
+			(void)sl_bt_connection_set_parameters(cp->connection, BLE_CONN_INTERVAL_MIN,
+							       BLE_CONN_INTERVAL_MAX, BLE_CONN_LATENCY,
+							       BLE_CONN_TIMEOUT, 0, 0xffff);
+			s_params_requested_s = diag_uptime_s();
+		}
 		break;
+	}
 
 	/* The client disconnected. aps_set_active(false) aborts any
 	 * in-flight receive (mirrors the legacy firmware's behaviour on a
@@ -363,7 +410,16 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 									 w->characteristic,
 									 SL_STATUS_OK);
 			ota_reboot_pending = true;
-			(void)sl_bt_connection_close(w->connection);
+			/* Closing immediately could cut the link before the write
+			 * response went out, so Simplicity Connect showed
+			 * "Error 0x01" (then carried on). Give the response a
+			 * few connection events to be delivered first.
+			 */
+			s_ota_connection = w->connection;
+			if (sl_sleeptimer_start_timer_ms(&s_ota_close_timer, OTA_CLOSE_DELAY_MS,
+							 ota_close_timer_cb, NULL, 0, 0) != SL_STATUS_OK) {
+				(void)sl_bt_connection_close(w->connection);
+			}
 		} else {
 			(void)sl_bt_gatt_server_send_user_write_response(w->connection,
 									 w->characteristic,
@@ -371,6 +427,15 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 		}
 		break;
 	}
+
+	/* Deferred OTA link close (see the OTA Control handler). */
+	case sl_bt_evt_system_external_signal_id:
+		if ((evt->data.evt_system_external_signal.extsignals & EXT_SIGNAL_OTA_CLOSE)
+		    && s_ota_connection != SL_BT_INVALID_CONNECTION_HANDLE) {
+			(void)sl_bt_connection_close(s_ota_connection);
+			s_ota_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+		}
+		break;
 
 	/* A client subscribed to or unsubscribed from NUS TX. */
 	case sl_bt_evt_gatt_server_characteristic_status_id: {

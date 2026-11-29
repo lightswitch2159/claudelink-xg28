@@ -6,7 +6,7 @@
 #ifndef SLOL_VERSION_H
 #define SLOL_VERSION_H
 
-#define SLOL_FW_VERSION		"0.9.0-b2"
+#define SLOL_FW_VERSION		"0.9.0-b3"
 #define SLOL_MODEL_NAME		"SL-OL"
 
 #endif

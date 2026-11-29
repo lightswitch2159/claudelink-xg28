@@ -177,16 +177,25 @@ static void log_exchange(int op, bool ok, uint32_t timeout_ms, bool wake)
 		/* Timing detail where it can explain misses: every wake-up, and
 		 * any reply not caught in the first listen slot.
 		 */
-		if (wake || rearm > 1U) {
-			dbg_printf("pump %s%s: ok %d dBm, %lu ms, slot %u @ %+ld kHz\r\n", opbuf,
-				   wake ? " wake" : "", sl_subg_get_last_rssi(), (unsigned long)ms,
-				   rearm, (long)(sl_subg_get_last_rx_sweep_hz() / 1000));
+		if (wake) {
+			dbg_printf("pump %s wake: ok %d dBm, burst %lu ms, reply +%lu ms, slot %u @ %+ld kHz\r\n",
+				   opbuf, sl_subg_get_last_rssi(),
+				   (unsigned long)sl_subg_get_last_tx_ms(), (unsigned long)ms, rearm,
+				   (long)(sl_subg_get_last_rx_sweep_hz() / 1000));
+		} else if (rearm > 1U) {
+			dbg_printf("pump %s: ok %d dBm, reply +%lu ms, slot %u @ %+ld kHz\r\n", opbuf,
+				   sl_subg_get_last_rssi(), (unsigned long)ms, rearm,
+				   (long)(sl_subg_get_last_rx_sweep_hz() / 1000));
 		} else {
 			dbg_printf("pump %s: ok %d dBm\r\n", opbuf, sl_subg_get_last_rssi());
 		}
 	} else {
-		dbg_printf("pump %s%s: NO REPLY (%lu ms)\r\n", opbuf, wake ? " wake" : "",
-			   (unsigned long)timeout_ms);
+		if (wake) {
+			dbg_printf("pump %s wake: NO REPLY (burst %lu ms, listen %lu ms)\r\n", opbuf,
+				   (unsigned long)sl_subg_get_last_tx_ms(), (unsigned long)timeout_ms);
+		} else {
+			dbg_printf("pump %s: NO REPLY (%lu ms)\r\n", opbuf, (unsigned long)timeout_ms);
+		}
 	}
 }
 

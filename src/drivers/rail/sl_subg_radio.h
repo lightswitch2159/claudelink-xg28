@@ -232,6 +232,12 @@ int16_t sl_subg_get_last_rx_afc(void);
  */
 void sl_subg_get_last_rx_timing(uint32_t *ms, unsigned *rearm);
 
+/**
+ * @brief Duration (ms) of the most recent sl_subg_send_pkt() call -- for a
+ * wake-up, the whole repeated burst.
+ */
+uint32_t sl_subg_get_last_tx_ms(void);
+
 /** @brief Reset the runtime channel map to SL_SUBG_FREQ_HZ. Mirrors
  * rf69_config_916() as used by aps.c's CMD_RESET_RADIO_CFG.
  */

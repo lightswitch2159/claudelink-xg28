@@ -131,6 +131,13 @@ static sl_rail_handle_t s_rail_handle;
  */
 #define SL_SUBG_RX_ACTIVE_PRIORITY    10U
 
+/* Wake bursts: every Nth repeat is sent at SL_SUBG_TX_YIELD_PRIORITY (the
+ * normal, BLE-yielding priority) so BLE link-layer changes can't expire
+ * mid-burst -- see sl_subg_send_pkt().
+ */
+#define SL_SUBG_TX_BURST_YIELD_EVERY  5U
+#define SL_SUBG_TX_YIELD_PRIORITY     100U
+
 /* Length of the boosted first re-arm after a TX -- see sl_subg_get_pkt(). */
 #define SL_SUBG_RX_FIRST_SLICE_MS     200U
 
@@ -708,10 +715,19 @@ int sl_subg_radio_init(void)
 	return 0;
 }
 
+/* Duration of the most recent transmit call (a whole burst for repeats). */
+static uint32_t s_last_tx_ms;
+
+uint32_t sl_subg_get_last_tx_ms(void)
+{
+	return s_last_tx_ms;
+}
+
 int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 		     uint16_t repeat_interval_ms)
 {
 	RTOS_ERR err;
+	OS_TICK tx_start_tick;
 	/*
 	 * REAL GAP, found while investigating why AndroidAPS's real mmtune
 	 * traffic against pump-A kept seeing very few pump replies even after
@@ -733,6 +749,8 @@ int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 	uint16_t tx_done_timeout_count = 0;
 	uint16_t tx_ok_count = 0;
 
+	err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+	tx_start_tick = OSTimeGet(&err);
 	for (uint8_t i = 0; i <= repeat_cnt; i++) {
 		uint16_t fifo_written;
 		uint16_t tx_frame_len = (uint16_t)len + 1U;
@@ -748,8 +766,22 @@ int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 		 * burst from ~3.2 s to 6.0 s with the pump mostly not waking. A
 		 * full burst stays well inside the 5-6 s supervision timeout.
 		 */
+		/*
+		 * ...but a whole burst at that priority also locks BLE out for
+		 * 3.3 s. If the phone schedules a link change (new interval,
+		 * channel map) during it, the board misses the change's instant
+		 * and the link drops (live: "link timing error 0x1028" mid-burst,
+		 * taking AndroidAPS down with it). BLE announces such a change at
+		 * least 6 connection events ahead -- >= 90 ms even at a 15 ms
+		 * interval -- so every SL_SUBG_TX_BURST_YIELD_EVERY-th repeat
+		 * (~80 ms apart) goes out at normal priority, letting a due BLE
+		 * event go first. Costs at most one ~14 ms wait per yield, so a
+		 * 201-repeat burst stays near 3.5-4 s instead of 6 s.
+		 */
+		const bool yield_slot = (repeat_cnt > 0U && i > 0U
+					 && (i % SL_SUBG_TX_BURST_YIELD_EVERY) == 0U);
 		sl_rail_scheduler_info_t scheduler_info = {
-			.priority = SL_SUBG_RX_ACTIVE_PRIORITY,
+			.priority = yield_slot ? SL_SUBG_TX_YIELD_PRIORITY : SL_SUBG_RX_ACTIVE_PRIORITY,
 			.slip_time = SL_SUBG_TX_SLIP_TIME_US,
 			.transaction_time = (((uint32_t)tx_frame_len * 8U + SL_SUBG_PREAMBLE_SYNC_BITS)
 					     * 1000000U / SL_SUBG_BITRATE_BPS)
@@ -869,6 +901,9 @@ int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 	}
 
 	s_tx_pkt_count++;
+	err = (RTOS_ERR)RTOS_ERR_INIT_CODE(RTOS_ERR_NONE);
+	s_last_tx_ms = (uint32_t)(((uint64_t)(OSTimeGet(&err) - tx_start_tick) * 1000U)
+				  / OSCfg_TickRate_Hz);
 	return 0;
 }
 
