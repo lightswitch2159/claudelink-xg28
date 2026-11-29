@@ -63,13 +63,26 @@
 
 #include "aps.h"
 #include "debug/dbg_log.h"
+#include "debug/dbg_log_ble.h"
+#include "debug/dbg_log_nus.h"
+#include "debug/pump_stats.h"
+#include "debug/diag.h"
 #include "aps_transport.h"
 
 #include "os.h"
 #include "rtos_err.h"
+#include "sl_apploader_util.h"
 
 /* The advertising set handle allocated from the Bluetooth stack. */
 static uint8_t advertising_set_handle = 0xff;
+
+/*
+ * Set when a client writes Silicon Labs OTA Control. The reboot into the
+ * AppLoader waits for connection_closed so the write response reaches the
+ * client first -- Simplicity Connect then reconnects to the AppLoader and
+ * sends the .gbl.
+ */
+static bool ota_reboot_pending;
 
 /*
  * The one connection this bridge talks to. RileyLink emulation is inherently
@@ -83,6 +96,11 @@ static uint8_t advertising_set_handle = 0xff;
  * advertising_set_handle.
  */
 static uint8_t active_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+
+bool app_bluetooth_is_connected(void)
+{
+	return active_connection != SL_BT_INVALID_CONNECTION_HANDLE;
+}
 
 /*
  * Response Count: uint8_t, incremented per successful response, wrapping
@@ -182,7 +200,16 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 	 * ready. Do not call any stack command before receiving this boot
 	 * event!
 	 */
-	case sl_bt_evt_system_boot_id:
+	case sl_bt_evt_system_boot_id: {
+		/* Device Information: hardware revision from the user data page
+		 * (diag_board_rev()); firmware and model come from
+		 * sl_gatt_service_device_information_override.c.
+		 */
+		const char *rev = diag_board_rev();
+
+		(void)sl_bt_gatt_server_write_attribute_value(gattdb_hardware_revision_string, 0,
+							      strlen(rev), (const uint8_t *)rev);
+
 		sc = sl_bt_advertiser_create_set(&advertising_set_handle);
 		app_assert_status(sc);
 
@@ -197,12 +224,29 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 
 		start_advertising();
 		break;
+	}
 
 	/* A client connected. Track the connection handle for
 	 * aps_transport_send()'s notifications, and let the protocol layer
 	 * start accepting commands.
 	 */
 	case sl_bt_evt_connection_opened_id:
+		/* The first connection is the pump client (AndroidAPS). A
+		 * second one -- another phone or a PC opening the log services
+		 * while AndroidAPS stays connected -- must not take over pump
+		 * traffic, or end it when it disconnects. It still gets every
+		 * GATT service; only the APS routing below ignores it. (Apps on
+		 * the same phone as AndroidAPS share its link and never show up
+		 * here as a second connection.) In practice a second device
+		 * can't connect at all: advertising stops while connected, and
+		 * deliberately stays stopped so nobody else can reach the
+		 * unencrypted pump service while AndroidAPS is using it.
+		 */
+		if (active_connection != SL_BT_INVALID_CONNECTION_HANDLE) {
+			dbg_printf("ble: extra connection opened (handle %u), pump link stays on %u\r\n",
+				   evt->data.evt_connection_opened.connection, active_connection);
+			break;
+		}
 		active_connection = evt->data.evt_connection_opened.connection;
 		response_count = 0;
 		aps_set_active(true);
@@ -252,9 +296,15 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 		 * ~2.8 s per history frame. In-progress sub-GHz frames are now
 		 * protected from BLE preemption directly (SYNC_0_DETECT priority
 		 * boost in sl_subg_radio.c), so request a normal 15-30 ms interval.
+		 *
+		 * Peripheral latency 4: while idle between AAPS commands the
+		 * board may skip up to 4 connection events (sleeping through
+		 * them), which matters for battery life now that EM2 is allowed.
+		 * The first write of a command can wait up to ~120 ms for the
+		 * next listened event; the rest of the exchange runs every event.
 		 */
 		(void)sl_bt_connection_set_parameters(active_connection,
-						       12, 24, 0, 600, 0, 0xffff);
+						       12, 24, 4, 600, 0, 0xffff);
 		break;
 
 	/* Logs what sl_bt_connection_set_parameters() above actually got --
@@ -279,13 +329,77 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 	 * the client's own timeout, and there is no longer anyone to answer.
 	 */
 	case sl_bt_evt_connection_closed_id:
-		dbg_printf("ble: connection closed (handle %u, reason 0x%04x)\r\n",
-			   evt->data.evt_connection_closed.connection,
-			   evt->data.evt_connection_closed.reason);
-		aps_set_active(false);
-		active_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+		{
+			const char *why = pump_stats_ble_reason_str(evt->data.evt_connection_closed.reason);
+
+			dbg_printf("ble: connection closed (handle %u, %s, 0x%04x)\r\n",
+				   evt->data.evt_connection_closed.connection,
+				   why ? why : "reason",
+				   evt->data.evt_connection_closed.reason);
+		}
+		dbg_log_nus_on_closed(evt->data.evt_connection_closed.connection);
+		pump_stats_ble_closed(evt->data.evt_connection_closed.reason);
+		if (evt->data.evt_connection_closed.connection == active_connection) {
+			aps_set_active(false);
+			active_connection = SL_BT_INVALID_CONNECTION_HANDLE;
+		}
+		if (ota_reboot_pending) {
+			dbg_printf("ble: rebooting into AppLoader for OTA\r\n");
+			sl_apploader_util_reset_to_ota_dfu();
+		}
 		start_advertising();
 		break;
+
+	/* Silicon Labs OTA Control (user type): acknowledge, then drop the
+	 * link; connection_closed above performs the reboot into the
+	 * AppLoader. No other attribute in this database is user type.
+	 */
+	case sl_bt_evt_gatt_server_user_write_request_id: {
+		const sl_bt_evt_gatt_server_user_write_request_t *w =
+			&evt->data.evt_gatt_server_user_write_request;
+
+		if (w->characteristic == gattdb_ota_control) {
+			(void)sl_bt_gatt_server_send_user_write_response(w->connection,
+									 w->characteristic,
+									 SL_STATUS_OK);
+			ota_reboot_pending = true;
+			(void)sl_bt_connection_close(w->connection);
+		} else {
+			(void)sl_bt_gatt_server_send_user_write_response(w->connection,
+									 w->characteristic,
+									 (uint8_t)SL_STATUS_BT_ATT_REQUEST_NOT_SUPPORTED);
+		}
+		break;
+	}
+
+	/* A client subscribed to or unsubscribed from NUS TX. */
+	case sl_bt_evt_gatt_server_characteristic_status_id: {
+		const sl_bt_evt_gatt_server_characteristic_status_t *c =
+			&evt->data.evt_gatt_server_characteristic_status;
+
+		if (c->characteristic == gattdb_nus_tx
+		    && (c->status_flags & sl_bt_gatt_server_client_config)) {
+			dbg_log_nus_on_tx_config(c->connection, c->client_config_flags);
+		}
+		break;
+	}
+
+	/* Debug Log service reads (Status, Log Tail, Log Page) -- the only
+	 * readable user-type characteristics in this database.
+	 */
+	case sl_bt_evt_gatt_server_user_read_request_id: {
+		const sl_bt_evt_gatt_server_user_read_request_t *r =
+			&evt->data.evt_gatt_server_user_read_request;
+		uint16_t sent;
+
+		if (!dbg_log_ble_on_read(r)) {
+			(void)sl_bt_gatt_server_send_user_read_response(r->connection,
+									 r->characteristic,
+									 (uint8_t)SL_STATUS_BT_ATT_READ_NOT_PERMITTED,
+									 0, NULL, &sent);
+		}
+		break;
+	}
 
 	/* A remote GATT client wrote a local attribute. The IPS Data
 	 * characteristic carries APS command frames; Custom Name renames the
@@ -298,7 +412,11 @@ void sl_bt_on_event(sl_bt_msg_t *evt)
 		const sl_bt_evt_gatt_server_attribute_value_t *v =
 			&evt->data.evt_gatt_server_attribute_value;
 
-		if (v->attribute == gattdb_ips_data) {
+		if (v->attribute == gattdb_debug_log_page_select) {
+			dbg_log_ble_on_page_select(v->value.len ? v->value.data[0] : 0U);
+		} else if (v->attribute == gattdb_nus_rx) {
+			dbg_log_nus_on_rx(v->connection, v->value.data, v->value.len);
+		} else if (v->attribute == gattdb_ips_data) {
 			/*
 			 * Confirmed against a real AndroidAPS log (RFSpy.
 			 * writeToDataRaw, a CMD_SEND_AND_LISTEN frame: 14 05 00

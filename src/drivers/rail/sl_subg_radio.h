@@ -1,5 +1,5 @@
 /*
- * Sub-GHz radio driver -- EFR32xG28 native RAIL, 916 MHz Minimed only.
+ * Sub-GHz radio driver -- EFR32xG28 native RAIL, Minimed 868 (WW) and 916 (NA) MHz.
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Not a port of src/drivers/rf69/rf69.h. That header is a register-primitive
@@ -88,13 +88,16 @@ extern "C" {
 #define SL_SUBG_CHANNEL 1U
 #define SL_SUBG_FREQ_HZ 916548000U
 
-/* The host protocol permits tuning throughout the 916 MHz band. The generated
- * Studio map is only a coarse startup map, so sl_subg_set_freq() installs a
- * one-channel runtime map at the requested frequency while retaining the
- * generated PHY and channel attributes.
+/* The host protocol permits tuning throughout the Minimed NA (916 MHz) and WW
+ * (868 MHz) bands. The generated Studio map is only a coarse startup map, so
+ * sl_subg_set_freq() installs a one-channel runtime map at the requested
+ * frequency while retaining the generated PHY and channel attributes; RAIL
+ * rejects a frequency the PHY cannot reach, so that call is the final check.
  */
 #define SL_SUBG_FREQ_MIN_HZ 914000000U
 #define SL_SUBG_FREQ_MAX_HZ 918000000U
+#define SL_SUBG_FREQ_WW_MIN_HZ 866000000U
+#define SL_SUBG_FREQ_WW_MAX_HZ 870000000U
 
 /* Matches the legacy firmware's 107-byte maximum Minimed RX payload and APS
  * encoding buffer. This is a capacity, not a fixed over-the-air TX length:
@@ -208,6 +211,19 @@ int sl_subg_set_freq(uint32_t hz);
  * default SL_SUBG_FREQ_HZ before the host requests a tune.
  */
 uint32_t sl_subg_get_freq(void);
+
+/**
+ * @brief Receive sweep offset (Hz) that caught the most recent successful
+ * reception -- which of the swept centre frequencies the reply landed on.
+ */
+int32_t sl_subg_get_last_rx_sweep_hz(void);
+
+/**
+ * @brief RAIL AFC frequency offset measured on the most recent successful
+ * reception, in synth ticks (chip-specific units), or
+ * SL_RAIL_FREQUENCY_OFFSET_INVALID (-32768) if none was captured.
+ */
+int16_t sl_subg_get_last_rx_afc(void);
 
 /** @brief Reset the runtime channel map to SL_SUBG_FREQ_HZ. Mirrors
  * rf69_config_916() as used by aps.c's CMD_RESET_RADIO_CFG.

@@ -1,0 +1,220 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project>
+  <gatt generic_attribute_service="true" header="gatt_db.h" name="Custom BLE GATT" out="gatt_db.c" prefix="gattdb_">
+    <service advertise="false" name="Generic Access" requirement="mandatory" sourceId="org.bluetooth.service.generic_access" type="primary" uuid="1800">
+      <informativeText>Abstract: The generic_access service contains generic information about the device. All available Characteristics are readonly. </informativeText>
+      <characteristic id="device_name" name="Device Name" sourceId="org.bluetooth.characteristic.gap.device_name" uuid="2A00">
+        <informativeText/>
+        <value length="12" type="utf-8" variable_length="false">ClaudeLinkSI</value>
+        <properties read="true" read_requirement="optional" write="true" write_requirement="optional"/>
+      </characteristic>
+      <characteristic name="Appearance" sourceId="org.bluetooth.characteristic.gap.appearance" uuid="2A01">
+        <informativeText>Abstract: The external appearance of this device. The values are composed of a category (10-bits) and sub-categories (6-bits). </informativeText>
+        <value length="2" type="hex" variable_length="false">0000</value>
+        <properties const="true" const_requirement="optional" read="true" read_requirement="optional"/>
+      </characteristic>
+    </service>
+    <service advertise="false" id="device_information" name="Device Information" requirement="mandatory" sourceId="org.bluetooth.service.device_information" type="primary" uuid="180A">
+      <informativeText>Abstract: The Device Information Service exposes manufacturer and/or vendor information about a device. Summary: This service exposes manufacturer information about a device. The Device Information Service is instantiated as a Primary Service. Only one instance of the Device Information Service is exposed on a device.</informativeText>
+      <characteristic const="true" id="manufacturer_name_string" name="Manufacturer Name String" sourceId="org.bluetooth.characteristic.manufacturer_name_string" uuid="2A29">
+        <informativeText>Abstract: The value of this characteristic is a UTF-8 string representing the name of the manufacturer of the device.</informativeText>
+        <value length="12" type="utf-8" variable_length="false">Silicon Labs</value>
+        <properties const="true" read="true">
+          <read authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+      <characteristic id="model_number_string" name="Model Number String" sourceId="org.bluetooth.characteristic.model_number_string" uuid="2A24">
+        <informativeText>Abstract: The value of this characteristic is a UTF-8 string representing the model number assigned by the device vendor.</informativeText>
+        <value length="10" type="utf-8" variable_length="true">00000000</value>
+        <properties read="true" read_requirement="mandatory"/>
+      </characteristic>
+      <characteristic id="hardware_revision_string" name="Hardware Revision String" sourceId="org.bluetooth.characteristic.hardware_revision_string" uuid="2A27">
+        <informativeText>Summary: The value of this characteristic is a UTF-8 string representing the hardware revision for the hardware within the device.</informativeText>
+        <value length="5" type="utf-8" variable_length="true">000</value>
+        <properties read="true" read_requirement="mandatory"/>
+      </characteristic>
+      <characteristic id="firmware_revision_string" name="Firmware Revision String" sourceId="org.bluetooth.characteristic.firmware_revision_string" uuid="2A26">
+        <informativeText>Summary: The value of this characteristic is a UTF-8 string representing the firmware revision for the firmware within the device.</informativeText>
+        <value length="8" type="utf-8" variable_length="true">0.0.0</value>
+        <properties read="true" read_requirement="mandatory"/>
+      </characteristic>
+      <characteristic const="false" id="system_id" name="System ID" sourceId="org.bluetooth.characteristic.system_id" uuid="2A23">
+        <informativeText>Abstract: The SYSTEM ID characteristic consists of a structure with two fields. The first field are the LSOs and the second field contains the MSOs. This is a 64-bit structure which consists of a 40-bit manufacturer-defined identifier concatenated with a 24 bit unique Organizationally Unique Identifier (OUI). The OUI is issued by the IEEE Registration Authority (http://standards.ieee.org/regauth/index.html) and is required to be used in accordance with IEEE Standard 802-2001.6 while the least significant 40 bits are manufacturer defined. If System ID generated based on a Bluetooth Device Address, it is required to be done as follows. System ID and the Bluetooth Device Address have a very similar structure: a Bluetooth Device Address is 48 bits in length and consists of a 24 bit Company Assigned Identifier (manufacturer defined identifier) concatenated with a 24 bit Company Identifier (OUI). In order to encapsulate a Bluetooth Device Address as System ID, the Company Identifier is concatenated with 0xFFFE followed by the Company Assigned Identifier of the Bluetooth Address. For more guidelines related to EUI-64, refer to http://standards.ieee.org/develop/regauth/tut/eui64.pdf. Examples: If the system ID is based of a Bluetooth Device Address with a Company Identifier (OUI) is 0x123456 and the Company Assigned Identifier is 0x9ABCDE, then the System Identifier is required to be 0x123456FFFE9ABCDE.</informativeText>
+        <value length="8" type="hex" variable_length="false"/>
+        <properties read="true" read_requirement="mandatory"/>
+      </characteristic>
+    </service>
+
+    <!--Insulin Pump Service (IPS) - reproduces the legacy RileyLink BLE layout
+        exactly (UUIDs, properties, lengths) so AndroidAPS/Loop see the same
+        GATT surface they already speak to. Derived from
+        orangelink-ncs:feather-nrf52832 docs/gatt-service-spec.md, itself
+        reconstructed from the shipping nRF5 SDK firmware (ble_ips.c). Service
+        UUID 0235733B-99C5-4197-B856-69219C2A3845, 16-bit alias 0x733B.-->
+    <service advertise="true" name="Insulin Pump Service" requirement="mandatory" sourceId="" type="primary" uuid="0235733b-99c5-4197-b856-69219c2a3845">
+      <informativeText/>
+
+      <!--Data: command in / response out. No notify - responses are
+          delivered via the Response Count handshake, not a Data notification.
+          150 B cap is BLE_RESPONSE_MAX_LEN from the legacy firmware, not the
+          ATT MTU.-->
+      <characteristic const="false" id="ips_data" name="Data" sourceId="" uuid="c842e849-5028-42e2-867c-016adada9155">
+        <informativeText/>
+        <value length="150" type="hex" variable_length="true"/>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <write authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+
+      <!--Response Count: notified after Data is updated, telling the client
+          to read it. uint8_t, wraps 0x00-0xFE (never 0xFF) - app logic, not
+          representable here; initial value 0x00.-->
+      <characteristic const="false" id="ips_response_count" name="Response Count" sourceId="" uuid="6e6c7910-b89e-43a5-a0fe-50c5e2b81f4a">
+        <informativeText/>
+        <value length="1" type="hex" variable_length="false">00</value>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <notify authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+
+      <!--Timer Tick: same 16-bit alias (0x7910) as Response Count in the
+          legacy firmware but a distinct 128-bit UUID - kept exact since an
+          implementation keying off 16-bit aliases would break. Incremented
+          every 60 s by application code, not by this schema.-->
+      <characteristic const="false" id="ips_timer_tick" name="Timer Tick" sourceId="" uuid="6e6c7910-b89e-43a5-78af-50c5e2b86f7e">
+        <informativeText/>
+        <value length="1" type="hex" variable_length="false">00</value>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <notify authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+
+      <!--Custom Name: persisted advertising name override, distinct from the
+          Generic Access Device Name above - legacy app writes this to rename
+          the device from the app UI.-->
+      <characteristic const="false" id="ips_custom_name" name="Custom Name" sourceId="" uuid="d93b2af0-1e28-11e4-8c21-0800200c9a66">
+        <informativeText/>
+        <value length="30" type="utf-8" variable_length="true"/>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <write authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+
+      <!--Version: fixed firmware-version string, distinct from the APS
+          protocol version string ("subg_rfspy 2.2") returned over Data by
+          CMD_GET_VER.-->
+      <characteristic const="true" id="ips_version" name="Version" sourceId="" uuid="30d99dc9-7c91-4295-a051-0a104d238cf2">
+        <informativeText/>
+        <value length="13" type="utf-8" variable_length="false">ble_rfspy 2.0</value>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+
+      <!--LED Mode: legacy handler is empty (accepted and ignored) - kept for
+          wire compatibility only.-->
+      <characteristic const="false" id="ips_led_mode" name="LED Mode" sourceId="" uuid="c6d84241-f1a7-4f9c-a25f-fce16732f14e">
+        <informativeText/>
+        <value length="1" type="hex" variable_length="false">00</value>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <write authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+    </service>
+    <!--Battery: standard Battery Service, read by AndroidAPS's RileyLink
+        driver (RFSpy.retrieveBatteryLevel). Value is the MAX17048 state of
+        charge, updated by drivers/fuel_gauge.-->
+    <service advertise="false" id="battery_service" name="Battery Service" requirement="mandatory" sourceId="org.bluetooth.service.battery_service" type="primary" uuid="180F">
+      <informativeText/>
+      <characteristic const="false" id="battery_level" name="Battery Level" sourceId="org.bluetooth.characteristic.battery_level" uuid="2A19">
+        <informativeText/>
+        <value length="1" type="hex" variable_length="false">00</value>
+        <properties read="true" read_requirement="mandatory"/>
+      </characteristic>
+    </service>
+    <!--Silicon Labs OTA: a write to OTA Control reboots into the AppLoader
+        (bootloader-apploader), which then takes the .gbl from Simplicity
+        Connect. Handled in app_bluetooth.c.-->
+    <service advertise="false" id="ota" name="Silicon Labs OTA" requirement="mandatory" sourceId="com.silabs.service.ota" type="primary" uuid="1D14D6EE-FD63-4FA1-BFA4-8F47B42119F0">
+      <informativeText/>
+      <characteristic const="false" id="ota_control" name="Silicon Labs OTA Control" sourceId="com.silabs.characteristic.ota_control" uuid="F7BF3564-FB6D-4E53-88A4-5E37E0326063">
+        <informativeText/>
+        <value length="1" type="user" variable_length="false"/>
+        <properties write="true">
+          <write authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+    </service>
+    <!--Debug Log: the dbg_printf() RAM log, readable from Simplicity Connect
+        without SWD. All values are plain text, at most 512 bytes (the ATT
+        attribute limit), served by debug/dbg_log_ble.c. Read-only apart
+        from the one-byte page select; nothing here reaches the radio.
+        No encryption: requiring it would make the phone pair, and that
+        pairing would apply to the same link AndroidAPS uses.-->
+    <service advertise="false" id="debug_log" name="Debug Log" requirement="mandatory" sourceId="" type="primary" uuid="d6d7f835-fa31-4405-bb3c-4f4284341846">
+      <informativeText/>
+      <characteristic const="false" id="debug_status" name="Status" sourceId="" uuid="67723774-5990-4f42-9669-166338bf684e">
+        <description>Status</description>
+        <informativeText/>
+        <value length="512" type="user" variable_length="true"/>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+      <characteristic const="false" id="debug_log_tail" name="Log Tail" sourceId="" uuid="693f0286-5f90-4bfd-bf2f-1dda9dbf2747">
+        <description>Log Tail</description>
+        <informativeText/>
+        <value length="512" type="user" variable_length="true"/>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+      <characteristic const="false" id="debug_log_page_select" name="Log Page Select" sourceId="" uuid="18994f5c-e987-40ef-a947-4de23bafc11a">
+        <description>Log Page Select (0 = newest)</description>
+        <informativeText/>
+        <value length="1" type="hex" variable_length="false">00</value>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+          <write authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+      <characteristic const="false" id="debug_log_page" name="Log Page" sourceId="" uuid="60922969-83e6-47c0-800d-41b3a283f1c2">
+        <description>Log Page</description>
+        <informativeText/>
+        <value length="512" type="user" variable_length="true"/>
+        <properties>
+          <read authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+    </service>
+    <!--Nordic UART Service: the standard "serial port over BLE", so terminal
+        apps (nRF Toolbox, Serial Bluetooth Terminal, Bluefruit Connect) can
+        type a command and receive the log as a stream of text. Commands
+        and streaming are in debug/dbg_log_nus.c. Like Debug Log above,
+        read-only access to diagnostics, nothing reaches the radio, and no
+        encryption for the same reason.-->
+    <service advertise="false" id="nus" name="Nordic UART" requirement="mandatory" sourceId="" type="primary" uuid="6e400001-b5a3-f393-e0a9-e50e24dcca9e">
+      <informativeText/>
+      <characteristic const="false" id="nus_rx" name="RX" sourceId="" uuid="6e400002-b5a3-f393-e0a9-e50e24dcca9e">
+        <informativeText/>
+        <value length="64" type="hex" variable_length="true"/>
+        <properties>
+          <write authenticated="false" bonded="false" encrypted="false"/>
+          <write_no_response authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+      <characteristic const="false" id="nus_tx" name="TX" sourceId="" uuid="6e400003-b5a3-f393-e0a9-e50e24dcca9e">
+        <informativeText/>
+        <value length="244" type="hex" variable_length="true"/>
+        <properties>
+          <notify authenticated="false" bonded="false" encrypted="false"/>
+        </properties>
+      </characteristic>
+    </service>
+  </gatt>
+</project>

@@ -1,253 +1,219 @@
-# Orangelink -- EFR32xG28
+# ClaudeLink SL-OL
 
-A RileyLink-compatible sub-GHz↔BLE bridge for Medtronic 916 MHz pumps,
-targeting the Silicon Labs EFR32xG28 Explorer Kit (xG28-EK2705A / BRD2705A).
-Native Simplicity SDK project (Dynamic Multiprotocol: Bluetooth + a
-proprietary RAIL PHY, concurrently, on one radio core), built through
-Simplicity Studio 6.
+A RileyLink-compatible bridge for Medtronic pumps, built on a custom
+Silicon Labs EFR32ZG28 board. It links AndroidAPS (Bluetooth LE) to the
+pump (sub-GHz OOK radio).
 
-Protocol logic (the RileyLink `subg_rfspy` command set) and the 4b6b/Manchester
-line-coding layer are ported from this project's own RFM69-based reference
-firmware.
+**Status: working.** The bridge loops daily with AndroidAPS on a real pump.
+Mk2 hardware is built, and firmware updates install over the air. Firmware
+`0.9.0-b1` is the first beta-test build.
 
-## Status
+- **Pumps:** Medtronic, North America 916 MHz and worldwide 868 MHz, chosen
+  at runtime by AndroidAPS. 868 MHz is verified with a HackRF only; no
+  868 MHz pump has been tested yet.
+- **Phone side:** AndroidAPS RileyLink driver, unchanged. The GATT layout
+  matches the original RileyLink and OrangeLink devices.
+- **Battery:** 1100 mAh LiPo, USB-C charging, fuel gauge reported to
+  AndroidAPS.
+- **Updates:** OTA from Simplicity Connect, no cable needed.
+- **Field diagnostics:** a status summary, a persistent log, crash capture and
+  lifetime counters, all readable from a phone (nRF Toolbox, Simplicity
+  Connect).
 
-**Running on real hardware, and talking to a real pump.** Flashed to a
-BRD2705A (xG28-EK2705A Explorer Kit) via Simplicity Commander, boots, brings
-up the sub-GHz radio, advertises over BLE as `ClaudeLinkSI`/`ClaudeLink` with
-the Insulin Pump Service UUID in the advertisement itself (not just
-discoverable after connecting -- see "AAPS couldn't see the device" below),
-accepts a connection, and exposes the real GATT service (confirmed via
-`bluetoothctl`: `UUID: Vendor specific (0235733b-99c5-4197-b856-69219c2a3845)`,
-the Insulin Pump Service). As of 2026-09-24, the bridge reliably completes a
-full round trip with bench pump pump-B -- BLE command in, RF wake+request
-out, real pump reply decoded and delivered back over BLE -- confirmed twice,
-independently, against a simultaneous HackRF ground-truth capture. See
-"Bridge TX/RX confirmed working end-to-end" below and
-[the hardware debugging handoff](DEBUGGING_NOTES_2026-09-23.md) (Follow-up 12)
-for the full account.
+---
 
-`src/` is wired into the actual Simplicity Studio project (`orangelink_xg28`'s
-own `.slcp` source list) and `tools/build.sh` drives a full compile-and-link
-through that project's own generated CMake/Ninja workflow, entirely from the
-shell -- no Studio GUI needed. `tools/check_compile.sh` remains for a faster
-syntax-only check of `src/` in isolation.
+## Contents
 
-**A real bug was caught and fixed getting here**, worth keeping on record: on
-first flash, the board hung completely silently -- no BLE advertisement, no
-output, nothing. Bringing up RTT-based `printf()` logging (see "Diagnostic
-logging" below) traced it to `sl_subg_radio_init()` calling
-`sl_rail_util_init()`, which Silicon Labs' generated boot sequence
-(`autogen/sl_event_handler.c`'s `sl_stack_init()`) already calls once,
-automatically, before `app_init()` ever runs. The second call re-ran
-`sl_rail_init()` against an already-initialized RAIL instance, which returned
-`SL_STATUS_INVALID_PARAMETER` -- and since this project has no `app_log`
-component, the resulting `app_assert()` failure path is a silent infinite
-loop, not a printed error. Fixed in `sl_subg_radio.c`: just retrieve the
-handle the framework already brought up, don't re-initialize it.
+- [Hardware](#hardware)
+- [Firmware overview](#firmware-overview)
+- [Building](#building)
+- [Flashing and provisioning a new board](#flashing-and-provisioning-a-new-board)
+- [OTA updates](#ota-updates)
+- [Diagnostics](#diagnostics) (full reference in [docs/diagnostics.md](docs/diagnostics.md))
+- [Security notes](#security-notes)
+- [Open items](#open-items)
+- [Repository layout](#repository-layout)
 
-**AAPS couldn't see the device, even though `bluetoothctl` could.** The
-board advertised and connected fine, and generic scanners (`bluetoothctl`,
-nRF Connect) listed it by name -- but it never appeared in AndroidAPS's own
-RileyLink device picker. AAPS's BLE scan filters on the advertised Insulin
-Pump Service UUID (confirmed against this project's own RFM69 reference
-firmware, which puts that same 128-bit UUID in the primary advertising
-packet for exactly that reason), and this project's GATT Configurator had
-the Insulin Pump Service marked `advertise="false"` -- inherited from
-however the service was first created, never noticed because every scanner
-used to verify hardware bring-up looks at the device by name/all-devices,
-not by a service-UUID filter the way AAPS does. Fixed in
-`app_bluetooth.c`'s `start_advertising()`: replaced the SDK's automatic
-`sl_bt_legacy_advertiser_generate_data()` (whose "advertise" checkbox
-behavior isn't represented anywhere in the generated `gatt_db.c` this
-project's code can target) with an explicit advertising packet -- Flags +
-the complete 128-bit Service UUID list -- and a scan response built from
-the live Device Name characteristic (so a Custom Name rename still takes
-effect on the next reconnect, as before). Verified against a from-scratch
-`bluetoothctl` scan after fully removing the device from the host's BlueZ
-cache: the Service UUID and correct advertising flags (`06`) appear before
-any connection is made.
+## Hardware
 
-**AAPS connected but "problem connecting to pump": AndroidAPS's long GATT
-writes weren't being reassembled.** `subg_rfspy` commands over ~20 bytes
-(anything using CMD_SEND_AND_LISTEN with a real payload -- short commands
-like CMD_GET_VER or CMD_UPDATE_REG were never affected) don't fit in one ATT
-write at the default MTU, so Android's BLE stack splits them into a GATT
-long write (Prepare Write + Execute Write) transparently to the app -- one
-`writeCharacteristic()` call, two ATT operations underneath. IPS Data is
-automatic (non-"user") GATT storage, so the stack delivers each queued
-chunk as its own `sl_bt_evt_gatt_server_attribute_value_id` event with an
-`offset` field describing the procedure; `start_advertising()`'s sibling
-handler ignored both `att_opcode` and `offset` and dispatched every chunk
-to `aps_put_cmd()` as if it were the whole command, so both fragments
-failed the self-consistency check and were silently dropped. Confirmed
-byte-for-byte against a real AndroidAPS log (`RFSpy.writeToDataRaw`, a
-21-byte CMD_SEND_AND_LISTEND frame) cross-referenced with RTT output from
-this firmware at the same moment. Fixed in `app_bluetooth.c`: Prepare Write
-chunks are skipped (the stack already reassembles them into the attribute's
-own backing store), and on Execute Write the full value is read back via
-`sl_bt_gatt_server_read_attribute_value()` before dispatch. Verified: a
-fresh AndroidAPS log after the fix shows CMD_UPDATE_REG writes getting real
-Response Count notifications (01, 02, 03, ...) instead of "No response from
-RileyLink".
+**SL-OL Mk2**, 4-layer 1.6 mm PCB (JLC04161H-7628 stackup, ENIG).
 
-**Bridge TX/RX confirmed working end-to-end, including with the target bench
-pump.** This is a Dynamic Multiprotocol build, so TX supplies scheduler
-priority and bounded airtime, then yields the shared radio. TX uses the
-actual encoded length plus a zero terminator; the 107-byte value is the RX
-maximum. RX is explicitly configured for FIFO mode so the 1-byte threshold
-event used by the zero-terminated reply handler can fire; packet mode had
-disabled that event path. `sl_rail_start_rx()` supplies DMP scheduler
-priority 200 so BLE connection events can share the radio.
+| Function | Part / pin | Notes |
+|---|---|---|
+| MCU + radio | EFR32ZG28B312F1024IM48 | Cortex-M33, 1 MB flash. BLE and sub-GHz on one chip (Dynamic Multiprotocol) |
+| HF crystal | ECS-390-CDX-1932, 39 MHz | Tuned per board via CTUNE (see [provisioning](#flashing-and-provisioning-a-new-board)) |
+| LF clock | internal LFRCO | No 32 kHz crystal fitted |
+| Sub-GHz antenna | 0900AD47A2450001E chip antenna | 865–928 MHz, covers both bands. J3 antenna jumper: bridge pads 1–2 |
+| Fuel gauge | MAX17048 (I²C on PA06/PA07) | ALRT# routed to PA10, not used by firmware yet |
+| Charger | MCP73831 | R16 = 2.2 kΩ, about 455 mA |
+| Battery | 1100 mAh LiPo (103035) | |
+| Status LED | RGB, common anode on VDD | Cathodes PC06 red (1 kΩ), PC05 green, PC04 blue; active low |
+| Buzzer | CPT-9019A piezo, PC00/PC01 | Driven push-pull by TIMER1 CC0/CC1 |
+| DFU button | PA08 | Bootloader GPIO activation not built yet (see [open items](#open-items)) |
+| Power | slide switch SW1, USB-C | |
+| Debug | SWD header: VDD RST GND / IO CLK SWO | |
 
-Getting a clean, reliable receive from bench pump pump-B specifically took an
-extended investigation (RX re-arm loop, FIFO reset before arming, a 50 ms
-TX-to-RX settling delay, a grace period for a reception already in progress,
-RSSI read-before-idle and units fixes, and a required-but-missing board RF
-path switch component -- see [the hardware debugging
-handoff](DEBUGGING_NOTES_2026-09-23.md) for the full blow-by-blow). As of
-2026-09-24 (Follow-up 12 there) it is resolved: two independent test runs
-each got a complete, correct, 71-byte decoded reply from pump-B at every
-scan position, cross-checked byte-for-byte against a simultaneous HackRF
-capture. Do not interpret a foreign pump-A frame as a pump-B response.
+Mk2 build notes: bridge J3 1–2. Do not fit C20, C26, C27 or the CN3 header
+pins.
 
-## Diagnostic logging
+Mk1 (one unit) runs the same firmware. Its LED and buzzer pins are
+unconnected, so those features do nothing on Mk1.
 
-This project shipped with zero logging infrastructure. Added real RTT-based
-`printf()` (SEGGER RTT over the debug probe -- no UART pins, no board-level
-wiring) directly to the Simplicity Studio project, since it's what actually
-caught the bug above:
+## Firmware overview
 
-- Components added to `orangelink_xg28.slcp`: `segger_rtt`, `iostream_rtt`,
-  `printf`, `iostream_retarget_stdio`, `iostream_stdlib_config`, `iostream`,
-  `cmsis_os2_ext_task_register`.
-- Source copied from the SDK into the project (`segger/`, plus the relevant
-  `platform_core/platform/service/iostream/*` and `printf/*` files) and wired
-  into `cmake_gcc/orangelink_xg28.cmake` by hand, since no command-line SLC
-  tool is available on this machine to regenerate the project from the
-  `.slcp` outside Studio's own GUI (same caveat as the `src/` wiring below).
-- `autogen/sl_event_handler.c` and two new `autogen/sl_iostream_*` files
-  hand-adapted from a real generated reference (a sibling project using
-  EUSART/VCOM instead of RTT) to wire the RTT instance into the boot
-  sequence.
+Simplicity SDK 2026.6.1, Micrium OS, Bluetooth LE stack plus RAIL on the same
+radio (Dynamic Multiprotocol). Most of the source is in `src/`.
 
-Read it with `commander rtt connect -d EFR32ZG28B312F1024IM48` while the
-board is connected. Buffer content survives a flash or SWD reset -- only a
-real power cycle (unplug/replug) clears it, which matters when comparing
-"is this fresh?" against a new test. `app.c` has one permanent checkpoint
-(the radio init result), `src/aps/aps.c`'s own `APS_LOG_*` macros are wired
-to this same backend, and `sl_subg_radio.c`'s `sl_subg_send_pkt()` now logs
-(first repeat only, since a real command can ask for 200+) if
-`sl_rail_write_tx_fifo()`/`sl_rail_start_tx()` report anything but full
-success, or if `SL_RAIL_EVENT_TX_PACKET_SENT` never arrives -- added while
-chasing the radio-scheduling issue below, and worth keeping: a transmit
-that silently never leaves the radio was otherwise indistinguishable from
-one that sent fine and got no reply.
+| Area | Where | What it does |
+|---|---|---|
+| RileyLink protocol | `src/aps/` | `subg_rfspy` 2.2 command set (send-and-listen, get packet, register writes, frequency) |
+| Line coding | `src/encoding/` | Medtronic 4b6b and Manchester |
+| Radio | `src/drivers/rail/` | OOK TX bursts, RX with a ±25 kHz frequency sweep, AFC/RSSI capture, 866–870 and 914–918 MHz |
+| BLE | `src/ble/` | RileyLink Insulin Pump Service, Battery Service, Silicon Labs OTA, Debug Log, Nordic UART |
+| Battery | `src/drivers/fuel_gauge/` | MAX17048 read every 60 s into the Battery Service |
+| LED / buzzer | `src/drivers/indicator/` | Boot self-test and chime, 30 s heartbeat flash, low-battery alert |
+| Diagnostics | `src/debug/` | RAM log, BLE/NUS readout, pump link stats, crash capture, watchdog, lifetime counters |
 
-## Architecture
+**Power:** the board sleeps in EM2 between events. EM1 is forced only when a
+debugger is attached at boot, so power-cycle after flashing before measuring
+battery life. The BLE connection uses a 15–30 ms interval with peripheral
+latency 4.
 
-```
-src/
-  encoding/     4b6b.c, manchester.c -- line coding, selected per-command by the host
-  drivers/rail/ sl_subg_radio.{c,h}  -- RAIL driver: init, TX/RX, RSSI, power, frequency
-  aps/          aps.{c,h}            -- RileyLink command dispatch (subg_rfspy 2.2)
-                aps_transport.{c,h}  -- weak transport interface aps.c sends responses through
-  ble/          app_bluetooth.c      -- BLE event handling + aps_transport_send() implementation
-  app.c                              -- application entry point (sl_subg_radio_init + aps_init)
-```
+**LED heartbeat**, a 120 ms flash every 30 s:
+- red: battery ≤ 15 %
+- green: AndroidAPS connected
+- blue: not connected
 
-**Radio**: `sl_rail_*()` (not the deprecated-looking-but-actually-current
-`RAIL_*` family some header comments suggest -- this project's own generated
-init glue uses `sl_rail_*` throughout). RX/TX driven by a Micrium OS event
-group (`OSFlagPend`/`OSFlagPost`), set from the RAIL event callback. PHY:
-OOK, 16.384 kbps, 916 MHz base / 548 kHz channel spacing (channel 1 =
-916.548 MHz), 107-byte fixed-length frames, CRC off -- configured in the
-project's own Radio Configurator, confirmed against the real saved
-`config/rail/radio_settings.radioconf`.
+At ≤ 10 % battery the buzzer sounds three falling two-tones, repeated hourly.
 
-**Protocol dispatch**: a dedicated Micrium OS task reading a depth-4 `OS_Q`,
-mirroring the legacy firmware's own dedicated-thread design so a multi-second
-`CMD_SEND_AND_LISTEN` doesn't stall the BLE stack. `aps_put_cmd()` enqueues
-non-blocking and returns immediately.
+**GATT services:** new services are appended at the end, so the handles
+AndroidAPS uses never move.
 
-**BLE GATT layout** -- reproduces the legacy RileyLink "Insulin Pump Service"
-exactly, so AndroidAPS/Loop see the same surface they already know how to
-talk to:
-
-| Characteristic | UUID | Properties | Length |
-|---|---|---|---|
-| Data | `C842E849-5028-42E2-867C-016ADADA9155` | Read, Write | ≤150, variable |
-| Response Count | `6E6C7910-B89E-43A5-A0FE-50C5E2B81F4A` | Read, Notify | 1 |
-| Timer Tick | `6E6C7910-B89E-43A5-78AF-50C5E2B86F7E` | Read, Notify | 1 |
-| Custom Name | `D93B2AF0-1E28-11E4-8C21-0800200C9A66` | Read, Write | ≤30, variable |
-| Version | `30D99DC9-7C91-4295-A051-0A104D238CF2` | Read | 13, fixed `"ble_rfspy 2.0"` |
-| LED Mode | `C6D84241-F1A7-4F9C-A25F-FCE16732F14E` | Read, Write | 1 |
-
-Service UUID `0235733B-99C5-4197-B856-69219C2A3845`. Device name
-`ClaudeLinkSI`. A GATT write to Data calls `aps_put_cmd()`;
-`aps_transport_send()` writes the response back to Data, then increments and
-notifies Response Count -- that ordering is mandatory, the client only reads
-Data after seeing the notification.
+| Service | UUID | Use |
+|---|---|---|
+| Insulin Pump (RileyLink) | `0235733b-99c5-4197-b856-69219c2a3845` | AndroidAPS |
+| Battery | `180F` | Battery level for AndroidAPS |
+| Device Information | `180A` | Firmware version, model `SL-OL`, hardware revision |
+| Silicon Labs OTA | `1d14d6ee-fd63-4fa1-bfa4-8f47b42119f0` | OTA into the AppLoader |
+| Debug Log | `d6d7f835-fa31-4405-bb3c-4f4284341846` | Status and paged log (Simplicity Connect) |
+| Nordic UART | `6e400001-b5a3-f393-e0a9-e50e24dcca9e` | Text commands and log streaming (nRF Toolbox) |
 
 ## Building
 
-Requires the Simplicity Studio project `orangelink_xg28`
-(`~/SimplicityStudio/v6_workspace/orangelink_xg28/`), generated from Silicon
-Labs' "Bluetooth RAIL DMP - SoC Empty Micrium OS" example for BRD2705A, with
-this repo's `src/aps`, `src/drivers/rail`, and `src/encoding` copied into the
-project (as `aps/`, `drivers/rail/`, `encoding/`) and added to its own
-`orangelink_xg28.slcp` `source:`/`include:` lists -- `src/app.c` and
-`src/ble/app_bluetooth.c` replace the project's generated `app.c`/
-`app_bluetooth.c` directly (already declared in the `.slcp`, no edit needed
-for those two).
+The firmware is built from the Simplicity Studio project
+`orangelink_xg28`. `src/` mirrors its application sources. The project
+file and GATT database are in `project/`.
 
 ```bash
-tools/build.sh            # full compile + link, produces a real firmware image
-tools/check_compile.sh    # faster: syntax-checks src/ in isolation, no link
+cd ~/SimplicityStudio/v6_workspace/orangelink_xg28/cmake_gcc
+export ARM_GCC_DIR=…/gcc-…/p POST_BUILD_EXE=…/commander/commander NINJA_EXE_PATH=…/ninja
+cmake --build build --config base
+commander gbl create SL-OL_fw.gbl --app build/base/orangelink_xg28.s37
 ```
 
-To flash a connected board, using Simplicity Commander:
+`tools/build.sh` runs the full CMake workflow. The GATT database
+(`autogen/gatt_db.c/.h`) is generated from
+`project/config/btconf/gatt_configuration.btconf` with the SDK's
+`bluetooth_bgbuild/bgbuild.py`.
+
+## Flashing and provisioning a new board
+
+SWD with a J-Link at 1000 kHz. J-Link pins: 1 VTref → VDD, 7 SWDIO → IO,
+9 SWCLK → CLK, 4 GND → GND, 15 RESET → RST (optional). Never connect pin 19.
 
 ```bash
-commander flash cmake_gcc/build/base/orangelink_xg28.hex -d EFR32ZG28B312F1024IM48
+O=(--device EFR32ZG28B312F1024IM48 --speed 1000)
+commander flash "${O[@]}" bt-bootloader-apploader.s37  # bootloader + AppLoader, 0x08000000 (sl_ol_bootloader project)
+commander flash "${O[@]}" orangelink_xg28.s37          # application, 0x08012000
+commander flash "${O[@]}" --patch 0x0FE00100:0x0038:2  # CTUNE (56 for the ECS crystal)
+commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision: 1 = Mk1, 2 = Mk2
 ```
 
-(run from the Studio project's `cmake_gcc/` directory). First-time setup on
-Linux needs Commander's udev rule installed (`sudo cp 99-jlink.rules
-/etc/udev/rules.d/ && sudo udevadm control --reload-rules && sudo udevadm
-trigger`, then replug the board) before it can see the on-board J-Link debug
-probe.
+- **CTUNE** is a per-board value in the user data page. Firmware falls back
+  to 144 (the Mk1 crystal) when it isn't set. ECS boards start at 56. Check
+  each board against a pump with a HackRF; the ECS crystal moves only about
+  0.4 kHz per step. The `diag` command's `freq` line shows whether replies
+  land off-centre.
+- **Board revision** shows in `status`, `diag` and Device Information.
+- **Power-cycle after flashing.** With a debugger attached at boot, the
+  firmware keeps EM1, and the watchdog pauses while the core is halted.
 
-## Remaining hardware checks
+## OTA updates
 
-- **Bench pump pump-B reception is now confirmed working reliably** (see
-  Status above and [the hardware debugging
-  handoff](DEBUGGING_NOTES_2026-09-23.md), Follow-up 12) after an extended
-  investigation that found and fixed eight real bugs/gaps: a concatenation
-  guard, the RX re-arm loop, FIFO reset before arming, a TX-to-RX settling
-  delay, a re-arm grace period, RSSI idle-ordering, RSSI units, and a
-  required-but-missing board RF path switch component
-  (`sl_rail_util_rf_path_switch` -- BRD2705A has a physical RF path switch
-  the RAIL library declares required whenever present, but this project's
-  hand-edited `.slcp` never included it; fixing it dropped the noise floor
-  from ~-98 dBm to ~-111 dBm and took a different pump's (pump-A) signal
-  from as low as -100 dBm to a consistent -59 dBm). If pump-B (or any pump)
-  stops being received in a future session, treat it as a regression against
-  this confirmed-working baseline -- check recent firmware changes first --
-  rather than restarting the investigation from scratch. A test run that
-  gets `no BLE response` right after a previous script crashed mid-connection
-  instead of exiting cleanly is very likely a stale host-side BlueZ GATT
-  cache (`bluetoothctl remove <bridge MAC>`, no sudo needed), not a firmware
-  fault -- see Follow-up 12.
-- Custom Name rename is RAM-only: no flash-backed settings storage exists
-  yet, so it doesn't survive a power cycle the way "persist" implies in the
-  legacy protocol.
-- TX power control (`sl_subg_set_power_level`) is implemented but not
-  hardware-verified.
+1. In Simplicity Connect, connect to the device, choose **OTA Firmware**,
+   pick the `.gbl` file, and select **Partial** and **Reliability**.
+2. The board reboots into the AppLoader, takes the image and restarts.
+3. CTUNE, board revision and the lifetime counters are kept across the update.
 
-## License
+## Diagnostics
 
-GPL-2.0-only, except the boot/advertising-setup portion of
-`src/ble/app_bluetooth.c`, which is substantially unchanged from Silicon
-Labs' Zlib-licensed example code and retains that license (see the file's
-own header for exactly which part).
+Use **nRF Toolbox → UART** (Nordic UART). It works alongside AndroidAPS on
+the same phone. Type:
+
+| Command | Output |
+|---|---|
+| `status` | Firmware, unit, uptime, battery, pump RSSI (last, 5 min, 15 min, 1 h), misses, BLE drops, lifetime summary |
+| `log` | The whole RAM log (16 KB, a few hours) |
+| `tail` | The newest 512 bytes of the log |
+| `diag` | Lifetime counters, last crash, temperature, frequency offsets, wake-ups, heap and stack use |
+| `mark <text>` | Stamps a note into the log |
+| `clear` | Resets the rolling statistics |
+| `verbose on/off` | Full radio detail and packet dumps (fills the log in minutes) |
+
+Highlights:
+- **Log timestamps** are `[h:mm:ss]` since boot. The `log` header prints the
+  current uptime, and nRF Toolbox stamps that line with phone time, which
+  anchors the rest.
+- **Crash capture:** faults, failed asserts, hangs (watchdog) and stalled
+  tasks are recorded with PC/LR and the task they happened in. The record is
+  reported on the next boot and kept in flash.
+- **Watchdog:** about 16 s. A supervisor task feeds it only while the
+  periodic tasks are alive and no pump command has run longer than 5 minutes.
+- **Lifetime counters** (flash, written once per boot): boots by reset cause,
+  crashes by kind, and the last crash. They survive power-off.
+- **Privacy:** the default log has no pump packet contents. Verbose dumps
+  mask the pump serial (`a7 ** ** 93 …`).
+
+Simplicity Connect can read the same status and log through the Debug Log
+service, without the terminal commands. Full field-by-field reference:
+[docs/diagnostics.md](docs/diagnostics.md).
+
+## Security notes
+
+- **The pump link is unencrypted**, like every RileyLink-compatible device:
+  any app on the phone, or any nearby device while the board advertises, can
+  reach the RileyLink service.
+- **The board stops advertising while connected,** so nobody else can
+  connect while AndroidAPS is in use. This is deliberate; keep it.
+- **The first connection owns pump routing.** A later connection gets the
+  log services only.
+- **OTA is not authenticated yet.** While the board advertises, anyone in
+  range could flash it. Signed GBL plus secure boot is planned before wider
+  release.
+
+## Open items
+
+- Signed OTA images and secure boot.
+- Mk2 bootloader with DFU-button (PA08) activation.
+- No 868 MHz pump tested yet (verified with a HackRF only).
+- MAX17048 ALRT# (PA10) not used yet.
+
+## Repository layout
+
+```
+src/            application sources (mirrors the Studio project)
+  aps/          RileyLink subg_rfspy protocol
+  ble/          BLE event handling, Device Information override
+  debug/        log, BLE/NUS readout, stats, diagnostics, version
+  drivers/      rail (radio), fuel_gauge, indicator
+  encoding/     4b6b, Manchester
+project/        Studio project file (.slcp) and GATT database (.btconf)
+tools/          build and analysis scripts
+docs/           diagnostics reference; history/ has the 2026-09 dev-kit bring-up notes
+```
+
+Pump serial numbers are redacted throughout the repository ("pump-A" is the
+main pump, "pump-B" the bench pump).
+
+License: GPL-2.0-only for project sources. Silicon Labs SDK files keep their
+own (Zlib) licence.

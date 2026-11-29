@@ -17,10 +17,45 @@
 #ifndef DBG_LOG_H
 #define DBG_LOG_H
 
-/* Zeroes the ring buffer and resets the write index. Call once, early in
- * app_init(), before anything else can call dbg_printf().
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define DBG_LOG_BUF_SIZE (16U * 1024U)
+
+/* Keeps the log from before a warm reset (or starts it empty after a
+ * power-on reset), records the reset cause and writes a boot marker line.
+ * Call once, early in app_init(), before anything else can call
+ * dbg_printf().
  */
 void dbg_log_init(void);
+
+/* Short text name of what caused the current boot ("watchdog", ...). */
+const char *dbg_log_reset_cause_str(void);
+
+/* EMU->RSTCAUSE as read at boot. */
+uint32_t dbg_log_reset_cause_raw(void);
+
+/* Verbose logging: full radio summaries and (serial-masked) packet dumps.
+ * Off by default, so the log covers hours rather than minutes; switched
+ * with the NUS "verbose on|off" command.
+ */
+bool dbg_log_verbose(void);
+void dbg_log_set_verbose(bool on);
+
+/* Boots since the log was last started empty (power-on). */
+uint32_t dbg_log_boot_count(void);
+
+/* Bytes ever written since the log was last started empty; the buffer keeps
+ * the newest DBG_LOG_BUF_SIZE of them.
+ */
+uint32_t dbg_log_total_written(void);
+
+/* Copies up to @p len bytes of log text ending @p back bytes before the
+ * newest byte (back = 0: the newest text). Returns the number of bytes
+ * copied, 0 once @p back reaches past the oldest byte kept.
+ */
+size_t dbg_log_copy(uint32_t back, char *dst, size_t len);
 
 /* Formats into the ring buffer (wrapping on overflow) and also best-effort
  * mirrors to the existing printf()/RTT path -- fine if RTT is disconnected

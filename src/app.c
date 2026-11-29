@@ -11,43 +11,45 @@
  * before this actually builds through Simplicity Studio.
  */
 
+#include <stdbool.h>
 #include <stdio.h>
 
+#include "em_device.h"
 #include "sl_main_init.h"
 #include "sl_power_manager.h"
 
 #include "aps.h"
 #include "debug/dbg_log.h"
+#include "debug/dbg_log_nus.h"
+#include "debug/diag.h"
+#include "drivers/fuel_gauge/fuel_gauge.h"
+#include "drivers/indicator/indicator.h"
 #include "drivers/rail/sl_subg_radio.h"
 
 /*
- * DEBUG AID, not a permanent fix -- remove before any real battery-powered
- * use. This project has SL_CATALOG_POWER_MANAGER_DEEPSLEEP_PRESENT enabled
- * and nothing in this codebase ever calls sl_power_manager_add_em_requirement(),
- * so the RTOS idle task is free to drop the whole system into EM2/EM3
- * whenever nothing else is pending. TESTED, RESULT NEGATIVE: this was added
- * to check whether that deep sleep was the cause of `commander rtt connect`
- * dying with "ERROR: Could not write data to target" a few seconds into
- * every session -- with EM1 forced (blocking EM2/EM3/EM4 entirely, so the
- * core never actually stops executing) RTT still died the same way, ruling
- * out deep sleep as the mechanism. (Also ruled out: blocking printf -- this
- * project's IOSTREAM_RTT_UP_MODE is SEGGER_RTT_MODE_NO_BLOCK_TRIM, so printf
- * can never stall target execution regardless of host drain rate.) Left
- * enabled since it's otherwise harmless and rules out one more variable; see
- * dbg_log.h for the actual fix -- a local RAM log this doesn't depend on a
- * live debug connection surviving the whole test run.
+ * Deep sleep (EM2) is allowed by default: forcing EM1 everywhere kept the CPU
+ * and HFXO running between radio events and was the largest battery drain
+ * (~10%/day on a 103450). EM1 is still forced when a debugger has enabled
+ * halting debug at boot (DHCSR.C_DEBUGEN), so bench SWD reads of the RAM log
+ * keep working without affecting the battery-powered case.
  */
-#define DEBUG_FORCE_EM1_FOR_RTT 1
+static bool debugger_attached(void)
+{
+	return (DCB->DHCSR & DCB_DHCSR_C_DEBUGEN_Msk) != 0U;
+}
 
 void app_init(void)
 {
 	int radio_rc;
 
 	dbg_log_init();
+	/* Right after the log: reports how the previous boot ended. */
+	diag_early_init();
 
-#if DEBUG_FORCE_EM1_FOR_RTT
-	sl_power_manager_add_em_requirement(SL_POWER_MANAGER_EM1);
-#endif
+	if (debugger_attached()) {
+		sl_power_manager_add_em_requirement(SL_POWER_MANAGER_EM1);
+		dbg_printf("app_init: debugger attached, EM2 disabled\r\n");
+	}
 
 	/* Order matters only in that aps_init() does not itself call
 	 * sl_subg_radio_init() -- see aps.c's own comment on that -- so it
@@ -68,4 +70,9 @@ void app_init(void)
 	dbg_printf("app_init: sl_subg_radio_init() = %d\r\n", radio_rc);
 
 	aps_init();
+	fuel_gauge_init();
+	indicator_init();
+	dbg_log_nus_init();
+	/* Last: the watchdog supervisor checks the tasks created above. */
+	diag_start();
 }

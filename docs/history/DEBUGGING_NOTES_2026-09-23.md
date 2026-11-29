@@ -1,3 +1,5 @@
+> **Historical (2026-09):** bring-up notes from the EFR32xG28 Explorer Kit stage, before the SL-OL board existed. Kept for the radio debugging record; see the [README](../../README.md) for the current device.
+
 ---
 record_type: hardware_debugging_handoff
 date: 2026-09-23

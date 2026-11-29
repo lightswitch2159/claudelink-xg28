@@ -1,5 +1,5 @@
 /*
- * RileyLink APS command handler ("subg_rfspy 2.2") -- 916 MHz Minimed only.
+ * RileyLink APS command handler ("subg_rfspy 2.2") -- Minimed 868 (WW) and 916 (NA) MHz.
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * Port of orangelink-ncs:feather-nrf52832 src/aps/aps.c onto the xG28 RAIL
@@ -67,6 +67,8 @@
 #include "aps.h"
 #include "aps_transport.h"
 #include "debug/dbg_log.h"
+#include "debug/pump_stats.h"
+#include "debug/diag.h"
 #include "drivers/rail/sl_subg_radio.h"
 #include "4b6b.h"
 #include "manchester.h"
@@ -127,13 +129,53 @@ static inline void aps_put_be32(uint32_t v, uint8_t *p)
 #define APS_LOG_DBG(fmt, ...) dbg_printf("[aps] " fmt "\r\n", ##__VA_ARGS__)
 #define APS_LOG_HEXDUMP_INF(data, len, label) aps_log_hexdump(data, len, label)
 
+#define MDT_PKT_TYPE_PUMP   0xA7U
+
+/* Verbose mode only. The pump serial is the 3 bytes after the 0xa7 packet
+ * type; the first two are masked so logs a tester sends don't carry it,
+ * leaving the last two digits to tell pumps apart.
+ */
 static void aps_log_hexdump(const uint8_t *data, uint16_t len, const char *label)
 {
+	if (!dbg_log_verbose()) {
+		return;
+	}
 	dbg_printf("[aps] %s (%u B):", label, len);
 	for (uint16_t i = 0; i < len; i++) {
-		dbg_printf(" %02x", data[i]);
+		if (len >= 4U && data[0] == MDT_PKT_TYPE_PUMP && (i == 1U || i == 2U)) {
+			dbg_printf(" **");
+		} else {
+			dbg_printf(" %02x", data[i]);
+		}
 	}
 	dbg_printf("\r\n");
+}
+
+/* Opcode of a Medtronic pump packet (type, 3-byte serial, opcode), or -1. */
+static int mdt_opcode(const uint8_t *pkt, uint16_t len)
+{
+	return (len >= 5U && pkt[0] == MDT_PKT_TYPE_PUMP) ? pkt[4] : -1;
+}
+
+/* One compact log line per pump exchange -- the default log is meant to
+ * cover hours, so detail (sizes, timings, packet dumps) is verbose-only.
+ */
+static void log_exchange(int op, bool ok, uint32_t timeout_ms, bool wake)
+{
+	char opbuf[8];
+
+	if (op >= 0) {
+		(void)snprintf(opbuf, sizeof(opbuf), "%02x", (unsigned)op);
+	} else {
+		(void)snprintf(opbuf, sizeof(opbuf), "--");
+	}
+	if (ok) {
+		dbg_printf("pump %s%s: ok %d dBm\r\n", opbuf, wake ? " wake" : "",
+			   sl_subg_get_last_rssi());
+	} else {
+		dbg_printf("pump %s%s: NO REPLY (%lu ms)\r\n", opbuf, wake ? " wake" : "",
+			   (unsigned long)timeout_ms);
+	}
 }
 
 /* ------------------------------------------------------------------------- *
@@ -143,13 +185,16 @@ static void aps_log_hexdump(const uint8_t *data, uint16_t len, const char *label
 #define APS_SW_VERSION "subg_rfspy 2.2"
 #define APS_STATE_OK   "OK"
 
-/* Only the 916 MHz Minimed band is in scope. The legacy firmware also accepted
- * 866-870 (Minimed WWL) and 431-435 (Omnipod); those radios are not fitted.
- * An out-of-band frequency is logged and discarded, leaving the radio on its
- * previous setting -- legacy behaviour, preserved.
+/* Minimed NA (916 MHz) and WW (868 MHz) bands, as the legacy firmware
+ * accepted. Both are served by the same RAIL PHY and matching network; only
+ * the frequency changes. 431-435 (Omnipod) stays out of scope. An out-of-band
+ * frequency is logged and discarded, leaving the radio on its previous
+ * setting -- legacy behaviour, preserved.
  */
 #define APS_FREQ_916_MIN 914000000U
 #define APS_FREQ_916_MAX 918000000U
+#define APS_FREQ_868_MIN 866000000U
+#define APS_FREQ_868_MAX 870000000U
 
 /* RFM69/RAIL crystal used by the CC111x-compatible register encoding the host
  * sends. NOT the radio's own crystal -- carried over unchanged from the RFM69
@@ -295,12 +340,12 @@ static void apply_pending_freq(void)
 
 	hz = freq_from_regs();
 
-	if (hz < APS_FREQ_916_MIN || hz > APS_FREQ_916_MAX) {
+	if ((hz < APS_FREQ_916_MIN || hz > APS_FREQ_916_MAX)
+	    && (hz < APS_FREQ_868_MIN || hz > APS_FREQ_868_MAX)) {
 		/* Legacy logged and discarded, leaving the radio unchanged. Kept --
-		 * but note this build only carries the 916 MHz radio, so a host
-		 * asking for 433 or 868 gets silently ignored rather than retuned.
+		 * a host asking for 433 (Omnipod) gets ignored rather than retuned.
 		 */
-		APS_LOG_WRN("frequency %u Hz outside the 916 MHz band, ignored", (unsigned)hz);
+		APS_LOG_WRN("frequency %u Hz outside the 868/916 MHz bands, ignored", (unsigned)hz);
 		return;
 	}
 
@@ -397,12 +442,13 @@ static void cmd_update_reg(const uint8_t *p, uint16_t len)
 		freq_pending = true;
 		break;
 	case 0x0C:
-		/* Legacy switched to MINIMED_WWL (868 MHz) on 0x59. That radio is not
-		 * fitted here, so the 916 configuration is reapplied instead -- and
-		 * deferred, for the same reason as the frequency registers.
+		/* Legacy switched to MINIMED_WWL (868 MHz) on 0x59. One PHY serves
+		 * both bands here, so this only re-applies the frequency registers
+		 * (868 or 916, whichever the host wrote) -- deferred, for the same
+		 * reason as the frequency registers.
 		 */
 		if (value == 0x59) {
-			APS_LOG_INF("host requested Minimed mode; will reapply 916 config");
+			APS_LOG_INF("host requested Minimed mode; will reapply frequency");
 			freq_pending = true;
 		}
 		break;
@@ -544,17 +590,29 @@ static void cmd_get_pkt(const uint8_t *p, uint16_t len)
 	}
 
 	timeout = aps_get_be32(&p[1]);   /* p[0] is listenChan, accepted and unused */
+	if (timeout == 0U) {
+		/* "Listen until told otherwise" is legitimate: exempt it from
+		 * the watchdog supervisor's stuck-command check.
+		 */
+		diag_aps_busy(false);
+	}
 
 	st = sl_subg_get_pkt(raw, &raw_len, timeout);
 	if (st != SL_SUBG_RX_OK) {
-		APS_LOG_INF("send+listen: no reply (status %d)", st);
+		if (st == SL_SUBG_RX_TIMEOUT) {
+			pump_stats_miss();
+			log_exchange(-1, false, timeout, false);
+		} else {
+			APS_LOG_INF("listen: ended (status %d)", st);
+		}
 		respond_rx_status(st, NULL, 0);
 		return;
 	}
 
 	sl_subg_accept_last_rx();
+	pump_stats_reply(sl_subg_get_last_rssi());
 	dec_len = decode(raw, dec, raw_len);
-	APS_LOG_INF("send+listen: REPLY %u B raw -> %u B decoded", raw_len, dec_len);
+	log_exchange(mdt_opcode(dec, dec_len), true, timeout, false);
 	APS_LOG_HEXDUMP_INF(dec, dec_len, "pump reply");
 	respond_rx_packet(dec, dec_len);
 }
@@ -598,7 +656,7 @@ static void cmd_send_pkt(const uint8_t *p, uint16_t len)
 	respond_code(APS_RESP_SUCCESS);
 }
 
-#define MDT_PKT_TYPE_PUMP   0xA7U
+/* MDT_PKT_TYPE_PUMP (0xA7) is defined near the top, before the log helpers. */
 #define MDT_ADDR_LEN        4U   /* packet type + 3-byte device serial */
 
 static OS_TICK aps_ms_to_ticks(uint32_t ms)
@@ -657,8 +715,7 @@ static enum sl_subg_rx_status listen_for_reply(const uint8_t *addr, uint32_t tim
 			return SL_SUBG_RX_OK;
 		}
 
-		APS_LOG_INF("send+listen: dropped frame from %02x%02x%02x, waiting for %02x%02x%02x",
-			    dec[1], dec[2], dec[3], addr[1], addr[2], addr[3]);
+		APS_LOG_INF("ignored a frame from another pump (****%02x)", dec[3]);
 
 		if (timeout != 0) {
 			OS_TICK now;
@@ -703,6 +760,9 @@ static void cmd_send_and_listen(const uint8_t *p, uint16_t len)
 	repeat_intvl = aps_get_be16(&p[2]);
 	timeout = aps_get_be32(&p[5]);
 	retry_cnt = p[9];
+	if (timeout == 0U) {
+		diag_aps_busy(false);	/* indefinite listen: see cmd_get_pkt() */
+	}
 	payload_len = trim_trailing_zero(&p[12], len - 12);
 
 	enc_len = encode(&p[12], enc, payload_len);
@@ -711,8 +771,14 @@ static void cmd_send_and_listen(const uint8_t *p, uint16_t len)
 		return;
 	}
 
-	APS_LOG_INF("send+listen: %u B payload -> %u B encoded, listen %u ms, retries %u",
-		    (unsigned)payload_len, (unsigned)enc_len, (unsigned)timeout, (unsigned)retry_cnt);
+	if (dbg_log_verbose()) {
+		APS_LOG_INF("send+listen: %u B payload -> %u B encoded, listen %u ms, retries %u",
+			    (unsigned)payload_len, (unsigned)enc_len, (unsigned)timeout,
+			    (unsigned)retry_cnt);
+	}
+	/* A wake-up is the one exchange sent as a long burst of repeats. */
+	const bool wake = (repeat_cnt > 0U);
+	const int op = mdt_opcode(&p[12], payload_len);
 
 	/* Address to expect the reply from: copied out of the host's own
 	 * outgoing packet, so it's always the pump the host is configured for.
@@ -732,12 +798,24 @@ static void cmd_send_and_listen(const uint8_t *p, uint16_t len)
 	}
 
 	if (st != SL_SUBG_RX_OK) {
-		APS_LOG_INF("send+listen: no reply (status %d)", st);
+		if (st == SL_SUBG_RX_TIMEOUT) {
+			pump_stats_miss();
+			if (wake) {
+				pump_stats_wakeup(false);
+			}
+			log_exchange(op, false, timeout, wake);
+		} else {
+			APS_LOG_INF("send+listen: ended (status %d)", st);
+		}
 		respond_rx_status(st, NULL, 0);
 		return;
 	}
 
-	APS_LOG_INF("send+listen: REPLY %u B raw -> %u B decoded", raw_len, dec_len);
+	pump_stats_reply(sl_subg_get_last_rssi());
+	if (wake) {
+		pump_stats_wakeup(true);
+	}
+	log_exchange(op, true, timeout, wake);
 	APS_LOG_HEXDUMP_INF(dec, dec_len, "pump reply");
 	respond_rx_packet(dec, dec_len);
 }
@@ -894,7 +972,9 @@ static void aps_task_fn(void *p_arg)
 		 */
 		sl_subg_clear_abort();
 		loop_count++;
+		diag_aps_busy(true);
 		aps_dispatch(req);
+		diag_aps_busy(false);
 
 		/* Only now is req's pool slot truly free for reuse -- aps_dispatch()
 		 * reads req's fields throughout, including inside the radio calls
@@ -1044,6 +1124,7 @@ void aps_init(void)
 		    s_aps_task_stack, APS_TASK_STACK_SIZE_ELEMS / 10,
 		    APS_TASK_STACK_SIZE_ELEMS, 0, 0, NULL,
 		    OS_OPT_TASK_STK_CHK | OS_OPT_TASK_STK_CLR, &err);
+	diag_register_stack("aps", s_aps_task_stack, APS_TASK_STACK_SIZE_ELEMS);
 
 	/* sl_subg_radio_init() is the caller's responsibility, same as the source
 	 * (subg_init() is called separately from wherever board init happens),

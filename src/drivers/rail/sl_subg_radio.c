@@ -1,5 +1,5 @@
 /*
- * Sub-GHz radio driver -- EFR32xG28 native RAIL, 916 MHz Minimed only.
+ * Sub-GHz radio driver -- EFR32xG28 native RAIL, Minimed 868 (WW) and 916 (NA) MHz.
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * See sl_subg_radio.h for the full history: this is the SECOND API-family
@@ -289,6 +289,14 @@ static volatile int16_t s_rx_error_rssi_dbm = INT16_MIN;
  * replies landing off-center, where most of them lose timing mid-frame.
  */
 static volatile int16_t s_rx_pkt_rssi_dbm = INT16_MIN;
+/* AFC frequency offset measured on the packet being received, in synth
+ * ticks (chip-specific units); captured with the RSSI, while still in RX,
+ * since RAIL may overwrite it once the radio leaves RX.
+ */
+static volatile int16_t s_rx_pkt_afc = SL_RAIL_FREQUENCY_OFFSET_INVALID;
+/* Sweep offset and AFC of the most recent successful reception. */
+static int32_t s_last_ok_sweep_hz;
+static int16_t s_last_ok_afc = SL_RAIL_FREQUENCY_OFFSET_INVALID;
 /* RAIL-time (us) of the first/last byte drained this re-arm -- diagnostic. */
 static volatile sl_rail_time_t s_rx_first_byte_us;
 static volatile sl_rail_time_t s_rx_last_byte_us;
@@ -381,6 +389,7 @@ void sl_rail_util_on_event(sl_rail_handle_t handle, sl_rail_events_t events)
 			if (rssi != SL_RAIL_RSSI_INVALID) {
 				s_rx_pkt_rssi_dbm = (int16_t)(rssi / 4);
 			}
+			s_rx_pkt_afc = sl_rail_get_rx_freq_offset(handle);
 		}
 		while (s_rx_count < SL_SUBG_MAX_PKT_LEN) {
 			uint8_t byte;
@@ -728,11 +737,14 @@ int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 		 * above BLE: at a 15-30 ms connection interval a normal-priority
 		 * frame was preempted before it ever went out (live: "0/1 ok,
 		 * TX_PACKET_SENT timeout"), so the pump never heard the command.
-		 * Repeated wake bursts stay at 100 -- they can last seconds, BLE
-		 * interleaves between repeats, and they already complete 201/201.
+		 * Repeated wake bursts run above BLE too: at priority 100 every
+		 * ~16 ms repeat was followed by a ~14 ms gap waiting out the 30 ms
+		 * connection event (HackRF, SL-OL board), stretching a 201-repeat
+		 * burst from ~3.2 s to 6.0 s with the pump mostly not waking. A
+		 * full burst stays well inside the 5-6 s supervision timeout.
 		 */
 		sl_rail_scheduler_info_t scheduler_info = {
-			.priority = (repeat_cnt == 0) ? SL_SUBG_RX_ACTIVE_PRIORITY : 100,
+			.priority = SL_SUBG_RX_ACTIVE_PRIORITY,
 			.slip_time = SL_SUBG_TX_SLIP_TIME_US,
 			.transaction_time = (((uint32_t)tx_frame_len * 8U + SL_SUBG_PREAMBLE_SYNC_BITS)
 					     * 1000000U / SL_SUBG_BITRATE_BPS)
@@ -842,7 +854,9 @@ int sl_subg_send_pkt(const uint8_t *data, uint8_t len, uint8_t repeat_cnt,
 	 * possible/interesting, or when any failure occurred at all, to avoid
 	 * spamming RTT on every single ordinary short command.
 	 */
-	if (repeat_cnt > 0 || tx_fifo_fail_count || tx_start_fail_count || tx_done_timeout_count) {
+	/* A full wake-up burst is routine: verbose only. Failures always. */
+	if ((repeat_cnt > 0 && dbg_log_verbose())
+	    || tx_fifo_fail_count || tx_start_fail_count || tx_done_timeout_count) {
 		dbg_printf("radio: TX burst done, %u/%u ok (fifo fail %u, start fail %u, "
 		       "TX_PACKET_SENT timeout %u)\r\n",
 		       tx_ok_count, (unsigned)repeat_cnt + 1U,
@@ -1215,6 +1229,7 @@ enum sl_subg_rx_status sl_subg_get_pkt(uint8_t *buf, uint8_t *len, uint32_t time
 		s_rx_error_events = 0;
 		s_rx_error_rssi_dbm = INT16_MIN;
 		s_rx_pkt_rssi_dbm = INT16_MIN;
+		s_rx_pkt_afc = SL_RAIL_FREQUENCY_OFFSET_INVALID;
 
 		/* Clear stale bits from a previous iteration/call before arming --
 		 * mirrors subg_get_pkt()'s k_sem_reset(&dio1_sem) "clear any edge
@@ -1553,13 +1568,18 @@ enum sl_subg_rx_status sl_subg_get_pkt(uint8_t *buf, uint8_t *len, uint32_t time
 	memcpy(buf, s_rx_buf, s_rx_count);
 	*len = s_rx_count;
 	s_rx_pkt_count++;
-	dbg_printf("radio: RX call summary: %u re-arms (%u sweep-fail, %u data/error, "
-	       "%u quiet), error events 0x%016llx, max %u B captured, "
-	       "last rssi %d dBm, offset %ld Hz -> OK, %u B\r\n",
-	       rearm_count, sweep_fail_count, data_rearms, quiet_rearms,
-	       (unsigned long long)error_events_accum, max_rx_count_seen,
-	       (last_rssi_q == INT16_MIN) ? 0 : last_rssi_q / 4,
-	       (long)last_tried_offset_hz, s_rx_count);
+	s_last_ok_sweep_hz = last_tried_offset_hz;
+	s_last_ok_afc = s_rx_pkt_afc;
+	/* Routine success: the APS layer logs one compact line instead. */
+	if (dbg_log_verbose()) {
+		dbg_printf("radio: RX call summary: %u re-arms (%u sweep-fail, %u data/error, "
+		       "%u quiet), error events 0x%016llx, max %u B captured, "
+		       "last rssi %d dBm, offset %ld Hz, afc %d -> OK, %u B\r\n",
+		       rearm_count, sweep_fail_count, data_rearms, quiet_rearms,
+		       (unsigned long long)error_events_accum, max_rx_count_seen,
+		       (last_rssi_q == INT16_MIN) ? 0 : last_rssi_q / 4,
+		       (long)last_tried_offset_hz, s_last_ok_afc, s_rx_count);
+	}
 	return SL_SUBG_RX_OK;
 }
 
@@ -1619,7 +1639,8 @@ int sl_subg_set_freq(uint32_t hz)
 	const RAIL_ChannelConfig_t *generated_config;
 	sl_rail_status_t st;
 
-	if (hz < SL_SUBG_FREQ_MIN_HZ || hz > SL_SUBG_FREQ_MAX_HZ) {
+	if ((hz < SL_SUBG_FREQ_MIN_HZ || hz > SL_SUBG_FREQ_MAX_HZ)
+	    && (hz < SL_SUBG_FREQ_WW_MIN_HZ || hz > SL_SUBG_FREQ_WW_MAX_HZ)) {
 		return -1;
 	}
 
@@ -1671,6 +1692,16 @@ uint32_t sl_subg_get_freq(void)
 	}
 
 	return s_frequency_hz;
+}
+
+int32_t sl_subg_get_last_rx_sweep_hz(void)
+{
+	return s_last_ok_sweep_hz;
+}
+
+int16_t sl_subg_get_last_rx_afc(void)
+{
+	return s_last_ok_afc;
 }
 
 void sl_subg_reset_radio_cfg(void)
