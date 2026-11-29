@@ -328,7 +328,16 @@ public class MainActivity extends Activity {
 		closeGatt();
 		String n = d.getName();
 		showDevice("Connecting to " + (n != null ? n : d.getAddress()) + "…");
-		gatt = d.connectGatt(this, false, callback, BluetoothDevice.TRANSPORT_LE);
+		/* autoConnect = true (a background connection), the same kind
+		 * AndroidAPS uses. With a direct connection (false), Android
+		 * tears the shared link down when this app disconnects, and
+		 * AndroidAPS's connection has to re-create it -- a ~100 ms drop
+		 * that aborts any pump command in flight. A background
+		 * connection never owns the link, so closing it can't drop
+		 * AndroidAPS. When AndroidAPS already holds the link this
+		 * still connects at once; otherwise it may take a few seconds.
+		 */
+		gatt = d.connectGatt(this, true, callback, BluetoothDevice.TRANSPORT_LE);
 	}
 
 	/* Closes only this app's GATT client. On a link shared with
