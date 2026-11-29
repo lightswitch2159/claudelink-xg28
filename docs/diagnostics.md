@@ -58,7 +58,7 @@ log 16384 B kept, pages 0-31
 | Line | Meaning |
 |---|---|
 | `fw` | Firmware version and build time |
-| `unit` | Last 3 bytes of the chip's EUI-64, which also end its Bluetooth address. Board revision and CTUNE come from the user data page |
+| `unit` | Last 3 bytes of the chip's EUI-64, which also end its Bluetooth address; board revision; CTUNE in use (`(per-board)` when a per-board override is set, otherwise the revision default). `diag` also says whether the revision was provisioned |
 | `boot` | Boot number since the RAM log last started empty (power-on), the reset cause of this boot, and uptime |
 | `battery` | Fuel gauge reading and whether a BLE client is connected |
 | `radio` | Frequency AndroidAPS tuned to (916.x or 868.x) |

@@ -43,11 +43,10 @@ an RGB status LED and a piezo buzzer.
 - **Antenna select (J3):** bridge pads 1–2 for the on-board chip antenna.
 - **Tuning pads:** C20, C26 and C27 are RF matching pads, left unpopulated.
   The same matching covers both 868 and 916 MHz.
-- **Crystal tuning:** the 39 MHz crystal is trimmed per board in firmware
-  (CTUNE, see [provisioning](#flashing-and-provisioning-a-new-board)).
+- **Crystal tuning:** the 39 MHz crystal's CTUNE comes from the board
+  revision's default (Mk2: 56). A per-board override is possible but
+  normally not needed (see [provisioning](#flashing-and-provisioning-a-new-board)).
 - **Debug:** SWD header, top row VDD RST GND, bottom row IO CLK SWO.
-
-Mk1 (one unit) runs the same firmware; it has no LED or buzzer.
 
 ## Firmware overview
 
@@ -60,6 +59,7 @@ radio (Dynamic Multiprotocol). Most of the source is in `src/`.
 | Line coding | `src/encoding/` | Medtronic 4b6b and Manchester |
 | Radio | `src/drivers/rail/` | OOK TX bursts, RX with a ±25 kHz frequency sweep, AFC/RSSI capture, 866–870 and 914–918 MHz |
 | BLE | `src/ble/` | RileyLink Insulin Pump Service, Battery Service, Silicon Labs OTA, Debug Log, Nordic UART |
+| Board | `src/drivers/board/` | Board revision table: name and default CTUNE per revision |
 | Battery | `src/drivers/fuel_gauge/` | MAX17048 read every 60 s into the Battery Service |
 | LED / buzzer | `src/drivers/indicator/` | Boot self-test and chime, 30 s heartbeat flash, low-battery alert |
 | Diagnostics | `src/debug/` | RAM log, BLE/NUS readout, pump link stats, crash capture, watchdog, lifetime counters |
@@ -115,16 +115,22 @@ SWD with a J-Link at 1000 kHz. J-Link pins: 1 VTref → VDD, 7 SWDIO → IO,
 O=(--device EFR32ZG28B312F1024IM48 --speed 1000)
 commander flash "${O[@]}" bt-bootloader-apploader.s37  # bootloader + AppLoader, 0x08000000 (sl_ol_bootloader project)
 commander flash "${O[@]}" orangelink_xg28.s37          # application, 0x08012000
-commander flash "${O[@]}" --patch 0x0FE00100:0x0038:2  # CTUNE (56 for the ECS crystal)
-commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision: 1 = Mk1, 2 = Mk2
+commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision code: 2 = Mk2
 ```
 
-- **CTUNE** is a per-board value in the user data page. Firmware falls back
-  to 144 (the Mk1 crystal) when it isn't set. ECS boards start at 56. Check
-  each board against a pump with a HackRF; the ECS crystal moves only about
-  0.4 kHz per step. The `diag` command's `freq` line shows whether replies
-  land off-centre.
-- **Board revision** shows in `status`, `diag` and Device Information.
+- **Board revision** is a code in the user data page (`0x0FE00200`). It
+  selects the revision's defaults from the table in
+  `src/drivers/board/board.c` and shows in `status`, `diag` and Device
+  Information. An unprovisioned board is treated as the current revision
+  (Mk2). A new revision is one new table row with a new code; existing
+  boards keep their code and keep working. Never reuse a code.
+- **CTUNE** defaults per revision (Mk2: 56, which leaves board #1 within
+  about 3 kHz of the pump). All Mk2 boards use the same crystal, so per-board
+  tuning is normally unnecessary. AndroidAPS's frequency tune and the
+  board's ±25 kHz receive sweep absorb the remaining crystal tolerance. For
+  an outlier, a per-board override in the user data page takes priority:
+  `commander flash "${O[@]}" --patch 0x0FE00100:0x00NN:2`. The `diag`
+  command's `freq` line shows whether replies land off-centre.
 - **Power-cycle after flashing.** With a debugger attached at boot, the
   firmware keeps EM1, and the watchdog pauses while the core is halted.
 

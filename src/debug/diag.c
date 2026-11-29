@@ -41,16 +41,13 @@
 
 #include "debug/dbg_log.h"
 #include "debug/version.h"
+#include "drivers/board/board.h"
 #include "debug/pump_stats.h"
 
 #define DIAG_CRASH_MAGIC	0x48535243U	/* "CRSH" */
 #define DIAG_NVM3_KEY		0x0A100U
 #define DIAG_LIFE_VERSION	1U
 
-/* Board revision: uint16 at this user-data address, written at provisioning
- * (commander flash --patch 0x0FE00200:0x0002:2 for Mk2). 0xFFFF = not set.
- */
-#define DIAG_BOARD_REV_ADDR	0x0FE00200UL
 
 #define DIAG_FEED_PERIOD_MS	4000U
 #define DIAG_SUPERVISOR_PRIO	52
@@ -140,14 +137,7 @@ uint32_t diag_unit_id(void)
 
 const char *diag_board_rev(void)
 {
-	switch (*(const volatile uint16_t *)DIAG_BOARD_REV_ADDR) {
-	case 1:
-		return "Mk1";
-	case 2:
-		return "Mk2";
-	default:
-		return "?";
-	}
+	return board_name();
 }
 
 int32_t diag_temp_c10(void)
@@ -566,8 +556,15 @@ size_t diag_text(char *buf, size_t size)
 	sl_memory_heap_info_t heap;
 
 	buf[0] = '\0';
-	append(buf, size, &pos, "fw %s, unit %06lX %s\n", SLOL_FW_VERSION,
-	       (unsigned long)diag_unit_id(), diag_board_rev());
+	{
+		bool per_board = false;
+		uint32_t ctune = board_ctune(&per_board);
+
+		append(buf, size, &pos, "fw %s, unit %06lX %s%s, CTUNE %lu (%s)\n",
+		       SLOL_FW_VERSION, (unsigned long)diag_unit_id(), board_name(),
+		       board_rev_provisioned() ? "" : " (rev not provisioned)",
+		       (unsigned long)ctune, per_board ? "per-board" : "revision default");
+	}
 	append(buf, size, &pos, "lifetime%s: %lu boots = %lu power-on, %lu brownout, "
 	       "%lu watchdog, %lu lockup, %lu software, %lu pin, %lu other\n",
 	       s_life_ok ? "" : " (NOT SAVED)", (unsigned long)s_life.boots,

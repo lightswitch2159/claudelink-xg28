@@ -46,7 +46,7 @@ uint32_t diag_uptime_s(void);
  */
 uint32_t diag_unit_id(void);
 
-/* Board revision from the user data page ("Mk1", "Mk2" or "?"). */
+/* Board revision name (see drivers/board/board.c). */
 const char *diag_board_rev(void);
 
 /* Chip temperature in tenths of a degree C. */

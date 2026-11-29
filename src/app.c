@@ -22,6 +22,7 @@
 #include "debug/dbg_log.h"
 #include "debug/dbg_log_nus.h"
 #include "debug/diag.h"
+#include "drivers/board/board.h"
 #include "drivers/fuel_gauge/fuel_gauge.h"
 #include "drivers/indicator/indicator.h"
 #include "drivers/rail/sl_subg_radio.h"
@@ -43,6 +44,8 @@ void app_init(void)
 	int radio_rc;
 
 	dbg_log_init();
+	/* Revision defaults (crystal CTUNE) before anything uses the radio. */
+	board_init();
 	/* Right after the log: reports how the previous boot ended. */
 	diag_early_init();
 

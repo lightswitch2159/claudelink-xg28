@@ -31,11 +31,10 @@
 #include "debug/pump_stats.h"
 #include "debug/diag.h"
 #include "debug/version.h"
+#include "drivers/board/board.h"
 #include "drivers/fuel_gauge/fuel_gauge.h"
 
 #define DBG_BLE_VALUE_MAX	512U
-/* Per-board HFXO CTUNE in the user data page (see sl-ol bring-up notes). */
-#define MFG_CTUNE_ADDR		0x0FE00100UL
 
 static char s_value[DBG_BLE_VALUE_MAX];
 static size_t s_value_len;
@@ -68,7 +67,8 @@ size_t dbg_log_ble_status_text(char *buf, size_t size)
 	uint32_t up_s = (uint32_t)(ticks / (hz ? hz : 1U));
 	uint8_t soc = fuel_gauge_last_soc();
 	uint16_t mv = fuel_gauge_last_mv();
-	uint16_t ctune = *(const volatile uint16_t *)MFG_CTUNE_ADDR;
+	bool ctune_per_board = false;
+	uint32_t ctune = board_ctune(&ctune_per_board);
 	uint32_t total = dbg_log_total_written();
 	uint32_t kept = (total < DBG_LOG_BUF_SIZE) ? total : DBG_LOG_BUF_SIZE;
 
@@ -76,13 +76,8 @@ size_t dbg_log_ble_status_text(char *buf, size_t size)
 	 * 512 bytes. The NUS "diag" command has the longer report.
 	 */
 	append(buf, size, &pos, "fw %s (%s %s)\n", SLOL_FW_VERSION, __DATE__, __TIME__);
-	append(buf, size, &pos, "unit %06lX %s, CTUNE ", (unsigned long)diag_unit_id(),
-	       diag_board_rev());
-	if (ctune == 0xFFFFU) {
-		append(buf, size, &pos, "default\n");
-	} else {
-		append(buf, size, &pos, "%u\n", ctune);
-	}
+	append(buf, size, &pos, "unit %06lX %s, CTUNE %lu%s\n", (unsigned long)diag_unit_id(),
+	       diag_board_rev(), (unsigned long)ctune, ctune_per_board ? " (per-board)" : "");
 	append(buf, size, &pos, "boot %lu (%s), up %lud %02lu:%02lu:%02lu\n",
 	       (unsigned long)dbg_log_boot_count(), dbg_log_reset_cause_str(),
 	       (unsigned long)(up_s / 86400U), (unsigned long)(up_s / 3600U % 24U),
