@@ -6,7 +6,7 @@ pump (sub-GHz OOK radio).
 
 **Status: working.** The bridge loops daily with AndroidAPS on a real pump.
 Mk2 hardware is built, and firmware updates install over the air. Firmware
-`0.9.0-b4` is the current beta-test build.
+`0.9.0-b5` is the current beta-test build.
 
 - **Pumps:** Medtronic, North America 916 MHz and worldwide 868 MHz, chosen
   at runtime by AndroidAPS. 868 MHz is verified with a HackRF only; no

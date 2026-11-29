@@ -167,6 +167,11 @@ void diag_heartbeat(enum diag_heartbeat which)
 	}
 }
 
+bool diag_aps_is_busy(void)
+{
+	return s_aps_busy;
+}
+
 void diag_aps_busy(bool busy)
 {
 	if (busy) {

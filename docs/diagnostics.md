@@ -38,6 +38,11 @@ AndroidAPS uses, and nothing here needs it.
 
 A new command stops a stream that's still running.
 
+Replies are held while a pump exchange is in progress (pump first): a long
+reply streamed over Bluetooth would otherwise compete with the pump's reply
+for the shared radio. Usually this is under a second; during a wake-up it can
+be up to about 30 s.
+
 ## `status`
 
 ```

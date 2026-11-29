@@ -45,6 +45,7 @@
 #define NUS_TASK_PRIORITY		56
 #define NUS_CHUNK_MAX			244U
 #define NUS_QUEUE_FULL_WAIT_MS		10U
+#define NUS_PUMP_BUSY_WAIT_MS		50U
 #define NUS_TEXT_MAX			1024U
 #define NUS_TAIL_BYTES			512U
 #define NUS_ARG_MAX			64U
@@ -105,6 +106,13 @@ static uint16_t chunk_size(uint8_t conn)
 
 /* Sends one notification, waiting while the stack's queue is full.
  * Returns false once the stream should stop.
+ *
+ * Pump first: while a pump exchange is in progress, hold the stream. A
+ * log is ~16 KB of notifications, enough to keep BLE on the shared radio
+ * almost continuously, and a pump reply arriving meanwhile gets preempted
+ * (live: wake-up timeouts clustered while the companion app read the
+ * board). Exchanges last under a second, a wake-up up to ~30 s, so a
+ * reply is delayed at most that long -- never the pump.
  */
 static bool send_chunk(uint8_t conn, const uint8_t *data, uint16_t len)
 {
@@ -113,6 +121,10 @@ static bool send_chunk(uint8_t conn, const uint8_t *data, uint16_t len)
 
 		if (!still_wanted(conn)) {
 			return false;
+		}
+		if (diag_aps_is_busy()) {
+			delay_ms(NUS_PUMP_BUSY_WAIT_MS);
+			continue;
 		}
 		sc = sl_bt_gatt_server_send_notification(conn, gattdb_nus_tx, len, data);
 		if (sc == SL_STATUS_OK) {

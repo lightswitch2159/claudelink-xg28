@@ -38,6 +38,11 @@ void diag_heartbeat(enum diag_heartbeat which);
 /* The APS task started (true) or finished (false) a host command. */
 void diag_aps_busy(bool busy);
 
+/* True while the APS task is running a host command with a finite timeout
+ * (indefinite listens are excluded -- see aps.c).
+ */
+bool diag_aps_is_busy(void);
+
 /* Seconds since boot. */
 uint32_t diag_uptime_s(void);
 
