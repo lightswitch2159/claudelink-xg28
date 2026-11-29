@@ -32,6 +32,7 @@ import android.bluetooth.le.ScanSettings;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -45,6 +46,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
@@ -162,14 +164,32 @@ public class MainActivity extends Activity {
 	private void buildUi() {
 		LinearLayout root = new LinearLayout(this);
 		root.setOrientation(LinearLayout.VERTICAL);
-		root.setPadding(dp(12), dp(36), dp(12), dp(12));
+		/* Android 15 draws apps edge to edge: pad by the system bars so
+		 * nothing sits under the status or navigation bar. The theme's
+		 * action bar is hidden and replaced by this title.
+		 */
+		root.setOnApplyWindowInsetsListener((v, insets) -> {
+			Insets b = insets.getInsets(WindowInsets.Type.systemBars()
+						    | WindowInsets.Type.displayCutout());
+			v.setPadding(dp(12) + b.left, dp(8) + b.top, dp(12) + b.right, dp(8) + b.bottom);
+			return WindowInsets.CONSUMED;
+		});
+		if (getActionBar() != null) {
+			getActionBar().hide();
+		}
+
+		TextView title = new TextView(this);
+		title.setText("SL-OL");
+		title.setTextSize(22);
+		title.setTypeface(Typeface.DEFAULT_BOLD);
+		root.addView(title);
 
 		deviceLine = new TextView(this);
 		deviceLine.setTextSize(15);
 		deviceLine.setPadding(0, 0, 0, dp(6));
 		root.addView(deviceLine);
 
-		root.addView(row(button("Device…", v -> chooseDevice()),
+		root.addView(row(button("Find device…", v -> chooseDevice()),
 				 button("Status", v -> send("status")),
 				 button("Diag", v -> send("diag"))));
 		findButton = button("Find board", v -> toggleFind());
@@ -192,7 +212,7 @@ public class MainActivity extends Activity {
 
 		setContentView(root);
 		showDevice("Not connected");
-		setOutput("Tap Device… to pick your SL-OL board.\n\n"
+		setOutput("Tap \"Find device…\" to scan for your SL-OL board.\n\n"
 			  + "Status: summary. Diag: crash history, temperature, memory.\n"
 			  + "Log: the board's log with real clock times.\n"
 			  + "Save / Share: export what's shown.");
@@ -425,7 +445,7 @@ public class MainActivity extends Activity {
 			if (gatt == null) {
 				connectRemembered();
 				if (gatt == null) {
-					toast("Pick your board first (Device…)");
+					toast("Pick your board first (Find device…)");
 				}
 			}
 			return;
