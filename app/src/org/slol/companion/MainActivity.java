@@ -189,10 +189,10 @@ public class MainActivity extends Activity {
 		deviceLine.setPadding(0, 0, 0, dp(6));
 		root.addView(deviceLine);
 
-		root.addView(row(button("Find device…", v -> chooseDevice()),
+		root.addView(row(button("Connect…", v -> chooseDevice()),
 				 button("Status", v -> send("status")),
 				 button("Diag", v -> send("diag"))));
-		findButton = button("Find board", v -> toggleFind());
+		findButton = button("Play sound", v -> toggleFind());
 		root.addView(row(button("Log", v -> send("log")), findButton,
 				 button("Rename", v -> rename())));
 		root.addView(row(button("Save", v -> save()), button("Share", v -> share())));
@@ -212,9 +212,10 @@ public class MainActivity extends Activity {
 
 		setContentView(root);
 		showDevice("Not connected");
-		setOutput("Tap \"Find device…\" to scan for your SL-OL board.\n\n"
+		setOutput("Tap Connect… to scan for your SL-OL board.\n\n"
 			  + "Status: summary. Diag: crash history, temperature, memory.\n"
 			  + "Log: the board's log with real clock times.\n"
+			  + "Play sound: the board beeps so you can find it.\n"
 			  + "Save / Share: export what's shown.");
 	}
 
@@ -445,7 +446,7 @@ public class MainActivity extends Activity {
 			if (gatt == null) {
 				connectRemembered();
 				if (gatt == null) {
-					toast("Pick your board first (Find device…)");
+					toast("Pick your board first (Connect…)");
 				}
 			}
 			return;
@@ -546,7 +547,7 @@ public class MainActivity extends Activity {
 		if (findPlaying) {
 			send("find stop");
 			findPlaying = false;
-			findButton.setText("Find board");
+			findButton.setText("Play sound");
 			return;
 		}
 		send("find");
@@ -554,7 +555,7 @@ public class MainActivity extends Activity {
 		findButton.setText("Stop sound");
 		ui.postDelayed(() -> {
 			findPlaying = false;
-			findButton.setText("Find board");
+			findButton.setText("Play sound");
 		}, 20000);
 	}
 

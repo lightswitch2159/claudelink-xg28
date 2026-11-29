@@ -148,7 +148,7 @@ commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision code: 2 
 
 `app/` is a small Android app (Android 12+) for testers:
 
-- **Device…** finds the board, including while AndroidAPS is connected, and
+- **Connect…** finds the board, including while AndroidAPS is connected, and
   remembers it.
 - **Status / Diag / Log** read the board over the Nordic UART service. The log
   is shown with phone clock times: each line's uptime stamp is converted
@@ -157,7 +157,7 @@ commander flash "${O[@]}" --patch 0x0FE00200:0x0002:2  # board revision code: 2 
 - **Rename** writes the RileyLink Custom Name (up to 29 characters, kept
   across reboots and OTA; empty restores the default). The board disconnects
   once and AndroidAPS reconnects by itself, since pairing is by address.
-- **Find board** plays the find-my-device sound for 20 s (tap again to stop).
+- **Play sound** makes the board beep for 20 s so you can find it (tap again to stop).
 
 It never requests a faster connection interval, so it doesn't disturb
 AndroidAPS's shared link. Build with `app/build.sh` (Android SDK command-line
